@@ -1,0 +1,1 @@
+# exact PATH :: REASON, or prefix PATH :: REASON. Only for a path that no input takes. See docs/rules.md.
