@@ -492,6 +492,7 @@ text: `Json` is null, a boolean, a number as written, a text, a list or an objec
   [, nul, True, .5, +1, NaN, 'a', ], a leading FEFF or A0, [}, [1,], {"a":}, 01, 0x1, 1 2, [1]], nullx, "a" // b,
   -, -a, 1., 1e, 1e+, "a, a raw newline in a text, "a\, "\x", "\u12g4", "\u12", [1, [1 2], {"a":1, {"a":1 "b":2},
   {, {a:1}, {"a":1,}, {"a"}, {"a":1,"b":2,"a":3} and {"a":1,"\u0061":2}, each with its byte number and sentence.
+  Names that share a long beginning are told apart, too, and an object of 20,000 of them is read.
 tests: t_json::the_examples_of_the_rfc, t_json::each_kind_of_value,
   t_json::texts_and_their_escapes, t_json::other_texts_are_refused, t_json::deep_and_large
 

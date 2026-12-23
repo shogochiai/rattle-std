@@ -316,15 +316,21 @@ fn deep_and_large() {
 
     let mut object = String::new();
     object.push('{');
+    let mut last_name = String::new();
     for index in 0..20_000usize {
         if index > 0 {
             object.push(',');
         }
-        object.push_str(format!("\"k{index}\":{index}").as_str());
+        let name = format!("{}{}", "x".repeat(60), index);
+        if index == 19_999 {
+            last_name = name.clone();
+        }
+        object.push_str(format!("\"{name}\":{index}").as_str());
     }
     object.push('}');
     let value = json::read(object.as_str()).unwrap();
-    assert!(value.get("k19999").unwrap().whole() == Some(19999));
+    assert!(value.get(last_name.as_str()).unwrap().whole() == Some(19999));
+    assert!(value.get("x19999").is_none());
 
     let mut source = String::new();
     source.push('"');

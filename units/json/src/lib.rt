@@ -2,7 +2,7 @@
 #![targets("x86_64-linux")]
 #![dialect(Rust)]
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// A JSON value: null, a boolean, a number as it is written, a text, a list or an object in order.
 pub enum Json {
@@ -415,7 +415,7 @@ impl<'a> Reader<'a> {
     fn read_member(
         &mut self,
         depth: usize,
-        seen: &mut HashSet<String>,
+        seen: &mut BTreeSet<String>,
     ) -> Result<(String, Json), String> {
         self.skip_blanks();
         if self.byte() != Some(b'"') {
@@ -442,7 +442,7 @@ impl<'a> Reader<'a> {
         self.at = self.at.saturating_add(1);
         self.skip_blanks();
         let mut members: Vec<(String, Json)> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         if self.byte() == Some(b'}') {
             self.at = self.at.saturating_add(1);
             return Ok(Json::Object(members));
