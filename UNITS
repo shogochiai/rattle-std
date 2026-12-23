@@ -2,6 +2,7 @@
 lib linux
 lib process linux
 lib base64
+lib dates
 lib json
 lib shake
 lib mldsa shake
@@ -9,6 +10,7 @@ lib rs256 base64
 test t_linux linux
 test t_process linux process
 test t_base64 base64
+test t_dates dates
 test t_json json
 test t_shake shake
 test t_mldsa mldsa shake

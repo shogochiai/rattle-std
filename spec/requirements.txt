@@ -1,5 +1,4 @@
 # What the units of this repository promise, and the tests that show each promise. See docs/rules.md.
-
 [REQ_LINUX_START]
 title: Starting a process
 text: `start` forks this process: the caller gets the child's own process number and goes on, and the child runs
@@ -9,7 +8,6 @@ text: `start` forks this process: the caller gets the child's own process number
   caller stays alive after the child ends.
 tests: t_linux::a_child_ends_with_its_code, t_linux::the_work_comes_back_and_ends_with_127,
   t_linux::only_the_calling_thread_goes_on
-
 [REQ_LINUX_EXECUTE]
 title: Replacing a program
 text: `Words::of` prepares texts for `execve`, each as its own zero-terminated text in a null-ended list of their
@@ -19,7 +17,6 @@ text: `Words::of` prepares texts for `execve`, each as its own zero-terminated t
   texts are gone; it doesn't look into PATH, and comes back only with an error's number (positive).
 tests: t_linux::words_keep_the_texts_and_none_for_a_zero, t_linux::a_shell_exits_with_seven,
   t_linux::a_name_is_the_exit_code, t_linux::a_missing_path_is_enoent, t_linux::a_name_is_not_looked_up_in_path
-
 [REQ_LINUX_WAIT]
 title: Waiting for a child
 text: `wait` waits for a child's end and `look` doesn't, each giving whether it exited or was killed, its user and
@@ -32,27 +29,23 @@ text: `wait` waits for a child's end and `look` doesn't, each giving whether it 
   Waiting or looking for a child whose end was already given answers 10 (ECHILD).
 tests: t_linux::look_says_none_while_the_child_runs, t_linux::look_gives_the_end_and_then_the_error,
   t_linux::look_reports_a_killed_child, t_linux::a_status_is_an_end, t_linux::resources_follow_the_child
-
 [REQ_LINUX_KILL]
 title: Killing processes
 text: `kill` sends a signal to a child and `kill_group` to a leader's group, each giving 0 or an error's number.
   A number below 2, such as -2, -1, 0 or 1, is refused with 22 without a call by kill, kill_group, wait and look:
   for kill and kill_group they would mean the own group, every process or init, and for wait and look any child.
 tests: t_linux::a_signal_kills_a_child, t_linux::a_group_dies_together, t_linux::the_dangerous_numbers_are_refused
-
 [REQ_LINUX_PARENT_ENDS]
 title: A child when its thread ends
 text: `die_with_parent(9)` gives 0 in a child started by a thread. The child writes a byte into a pipe and runs
   `sleep 1000`; after the thread reads the byte and ends, `wait` gives `Killed(9)`.
 tests: t_linux::a_child_dies_with_its_thread
-
 [REQ_LINUX_SIGNALS]
 title: Signals as usual
 text: `signal_as_usual(13)` gives 0 and makes PIPE end a shell that sends itself PIPE, where before it exits 0.
   With SIGTERM blocked by `Signals::new`, a shell that sends itself TERM exits 0; after `unblock_signals()`
   gives 0, it ends by TERM (`Killed(15)`).
 tests: t_linux::a_signal_ends_by_default, t_linux::a_shell_ends_by_pipe_when_usual
-
 [REQ_LINUX_TERMINALS]
 title: Terminals
 text: `unlock_terminal` on a master opened from /dev/ptmx gives 0, `terminal_number` gives its number, and after
@@ -61,7 +54,6 @@ text: `unlock_terminal` on a master opened from /dev/ptmx gives 0, `terminal_num
   gets 1. On `/dev/null`, all four give 25.
 tests: t_linux::a_terminal_has_a_number_and_size, t_linux::only_a_session_leader_takes_a_terminal,
   t_linux::a_nonterminal_is_not_a_terminal
-
 [REQ_LINUX_READY]
 title: Waiting for descriptors
 text: `ready` says which of two descriptors can be read or has ended. With a pipe that has a byte beside an
@@ -71,7 +63,6 @@ text: `ready` says which of two descriptors can be read or has ended. With a pip
   descriptors of -1 give `(false, false)`. A child's pidfd is ready when it ends, and `wait` gives
   `Exited(127)`.
 tests: t_linux::ready_reports_what_can_be_read
-
 [REQ_PROCESS_PROGRAM]
 title: Starting a program by its first word
 text: `own_names` gives this process's environment names, including `PATH=...`, each as a `NAME=VALUE` text
@@ -90,7 +81,6 @@ text: `own_names` gives this process's environment names, including `PATH=...`, 
 tests: t_process::own_names_are_the_utf8_ones, t_process::program_path_decisions,
   t_process::the_folder_is_where_the_program_works, t_process::the_names_are_the_programs_only_names,
   t_process::bad_programs_are_refused
-
 [REQ_PROCESS_SURROUNDINGS]
 title: What a started program sees
 text: `start` runs the program with its standard input from `/dev/null`, so a shell's `read` gets nothing
@@ -103,7 +93,6 @@ text: `start` runs the program with its standard input from `/dev/null`, so a sh
   (`Killed(9)`), while a child that the program itself started keeps running (`linux::kill(child, 0)`
   gives 0) and can then be killed with 9 (`linux::kill(child, 9)` gives 0).
 tests: t_process::the_surroundings_of_the_program, t_process::a_program_ends_when_its_thread_ends
-
 [REQ_PROCESS_NOT_STARTED]
 title: A program that was not started
 text: `start` gives a started program's process number, over 1; a started `/bin/sh` finds its own number,
@@ -131,7 +120,6 @@ tests: t_process::a_started_program_has_its_number_and_group,
   t_process::a_failed_start_leaves_no_descriptor,
   t_process::descriptors_run_out_with_emfile, t_process::run_descriptors_run_out_with_emfile,
   t_process::decision_functions
-
 [REQ_PROCESS_TERMINAL]
 title: Starting a program in a terminal
 text: `start_in_terminal` starts a program in the terminal whose number is as `linux::terminal_number` gives it,
@@ -150,7 +138,6 @@ tests: t_process::a_program_in_a_terminal_has_it_as_its_terminal,
   t_process::a_program_in_a_terminal_reports_failures,
   t_process::a_program_in_a_terminal_respects_its_fence,
   t_process::run_descriptors_run_out_with_emfile
-
 [REQ_PROCESS_OUTPUT]
 title: Reading and keeping a program's output
 text: `run` reads a program's output while it runs, so a full pipe does not stop it: `/bin/dd` writing
@@ -163,7 +150,6 @@ text: `run` reads a program's output while it runs, so a full pipe does not stop
   and 0 for (0, 0, 1); `read_count` gives 0 for -9 and 0, and 7 for 7.
 tests: t_process::output_beyond_the_limit_is_cut, t_process::a_full_megabyte_pipe_is_read,
   t_process::output_right_before_the_end_is_kept, t_process::output_decisions
-
 [REQ_PROCESS_LIMITS]
 title: Limits and how a program ends
 text: `run` gives `Exited(code)`, `Killed(signal)`, `TimeUp` or `Unwanted`, counts `millis`, and waits
@@ -197,7 +183,6 @@ tests: t_process::runs_exit_and_are_gone, t_process::runs_killed_end_with_signal
   t_process::time_up_ends_a_program, t_process::unwanted_ends_a_program,
   t_process::closed_output_waits_for_the_end, t_process::an_end_seen_counts_before_the_time,
   t_process::limit_decisions
-
 [REQ_PROCESS_LEFT_BEHIND]
 title: What a program leaves behind
 text: When a program ends by itself, what it left in its group is killed and `run` does not wait for
@@ -217,7 +202,6 @@ tests: t_process::left_behind_group_is_killed_and_not_waited,
   t_process::a_background_writer_a_second_later_does_not_write,
   t_process::a_setsid_child_goes_on,
   t_process::draining_reads_without_waiting_and_stops_when_empty
-
 [REQ_PROCESS_COUNTS]
 title: What a run used
 text: `Ended` carries `end`, `output`, `is_cut`, `millis`, `processor_millis` and `memory_kib`.
@@ -238,7 +222,6 @@ text: `Ended` carries `end`, `output`, `is_cut`, `millis`, `processor_millis` an
   `processor_millis` at least 20, `memory_kib` over 0 and empty output.
 tests: t_process::processor_and_memory_counts_are_reported, t_process::count_decisions,
   t_process::ended_values_are_dropped
-
 [REQ_PROCESS_THREADS]
 title: Running programs from many threads
 text: Two threads run programs at once, synchronized by barriers: one thread runs a shell that writes
@@ -250,7 +233,6 @@ text: Two threads run programs at once, synchronized by barriers: one thread run
   `2`, so no thread's child keeps another thread's output pipe open. Then each thread runs three
   shells that print `ok`; every quick run gives `Exited(0)` with output exactly `ok\n`.
 tests: t_process::threads_start_programs_at_once
-
 [REQ_FENCE_READS]
 title: What a fenced program may read
 text: A shell whose executable is under `reads` runs, and a program with a `fence` may read a file at
@@ -262,7 +244,6 @@ text: A shell whose executable is under `reads` runs, and a program with a `fenc
   and one outside both, giving `reads`, `changes` and `secret`.
 tests: t_process::a_fenced_program_reads_and_is_kept_from_reading,
   t_process::a_program_without_a_fence_reads_all_of_them
-
 [REQ_FENCE_CHANGES]
 title: What a fenced program may change
 text: Under a path of `changes`, a program may write a file, make a new file and rename it, and
@@ -271,7 +252,6 @@ text: Under a path of `changes`, a program may write a file, make a new file and
   `after|new|temp=gone`. When `changes` names a file itself, the program writes it as `written` but
   cannot remove or rename it (`remove=denied`, `rename=denied`), because doing so changes its folder.
 tests: t_process::a_fenced_program_changes_only_under_changes
-
 [REQ_FENCE_PATHS]
 title: Paths of a fence
 text: Each path of a fence must be there and is relative to `folder`: `inside` reads `inside/data`
@@ -288,7 +268,6 @@ text: Each path of a fence must be there and is relative to `folder`: `inside` r
   Landlock answers 77 (EBADFD) for it, whether it is the first path of a list or behind another;
   the error names the path and 77, the output is empty, and the program does not start.
 tests: t_process::fence_paths_must_exist_and_contain_the_program
-
 [REQ_FENCE_KERNEL]
 title: Rights and Landlock's answers
 text: `path_rights` gives the rights of a path among those asked for: for a path of `reads` it gives
@@ -301,19 +280,16 @@ text: `path_rights` gives the rights of a path among those asked for: for a path
   error naming its number, both when it is the first answer and after 22. Thus a missing or refusing
   Landlock is an error, not a silently absent fence.
 tests: t_process::fence_rights_and_kernel_negotiation
-
 [REQ_PROCESS_END_CHILDREN]
 title: A process can end all that it has started
 text: After `linux::adopt_orphans` a process that a program leaves running is a child of this one, also if it has a
   session of its own. `end_children` ends it, and what it has started itself. Without a child it does nothing.
 tests: t_process::what_a_program_leaves_behind_is_ended
-
 [REQ_PROCESS_PARENT]
 title: Whose child a process is
 text: `parent_in` finds the number of a process's parent in what /proc/NUMBER/stat says. The program's name stands before
   it, and may have parentheses and bytes that aren't UTF-8. A text without a parent gives none.
 tests: t_process::a_parent_is_found_behind_any_name
-
 [REQ_BASE64_ENCODE]
 title: Encoding bytes as text
 text: `encode` is section 4 of the RFC. Three bytes become four characters of six bits each, the first bits first, from
@@ -321,7 +297,6 @@ text: `encode` is section 4 of the RFC. Three bytes become four characters of si
   characters, and the text with `=` to a multiple of four. `encode_url` is section 5: - stands for + and _ for /, and
   there is no `=`, as JSON Web Tokens have it.
 tests: t_base64::the_examples_of_the_rfc, t_base64::all_short_lists_come_back
-
 [REQ_BASE64_DECODE]
 title: Decoding text to bytes
 text: `decode` gives the bytes for exactly those texts that `encode` makes, and None for every other text. So each
@@ -332,7 +307,30 @@ text: `decode` gives the bytes for exactly those texts that `encode` makes, and 
   four, and no `=` is taken.
 tests: t_base64::the_examples_of_the_rfc, t_base64::all_short_lists_come_back,
   t_base64::other_texts_are_refused
-
+[REQ_DATES_RFC3339]
+title: RFC 3339 moments
+text: `write` gives the moment in the RFC 3339 form GitHub uses: year with four digits, month, day, `T`,
+  hour, minute, second with two digits each, and `Z`, in the Gregorian calendar where a year has 366 days
+  if it can be divided by 4 and not by 100, or by 400. 0 is `1970-01-01T00:00:00Z`, 951782400 is
+  `2000-02-29T00:00:00Z`, 1797984000 is `2026-12-23T00:00:00Z`, 4107542399 is `2100-02-28T23:59:59Z`,
+  4107542400 is `2100-03-01T00:00:00Z`, and 253402300799 is `9999-12-31T23:59:59Z`; 253402300800 and
+  `u64::MAX` have no text. `read` gives the seconds for exactly those texts that `write` makes, and None
+  for every other text, including "", a missing or lowercase `Z`, a lowercase `T`, a blank in place of
+  `T`, a trailing blank, a fraction, another zone, a day the month doesn't have, month 13 or 0, the hour
+  24, the minute 60, the second 60, a year before 1970, a sign before the year, and non-ASCII digits.
+tests: t_dates::known_moments, t_dates::every_day_comes_back, t_dates::other_texts
+[REQ_DATES_HTTP]
+title: HTTP date moments
+text: `write_http` gives the moment in the IMF-fixdate form of RFC 9110: the day of the week as Mon,
+  Tue, Wed, Thu, Fri, Sat or Sun, a comma and a blank, the day with two digits, the month as Jan, Feb,
+  Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov or Dec, the year, the time, and `GMT`. 0 is
+  `Thu, 01 Jan 1970 00:00:00 GMT`, 951782400 is `Tue, 29 Feb 2000 00:00:00 GMT`, 1797984000 is
+  `Wed, 23 Dec 2026 00:00:00 GMT`, 4107542399 is `Sun, 28 Feb 2100 23:59:59 GMT`, 4107542400 is
+  `Mon, 01 Mar 2100 00:00:00 GMT`, and 253402300799 is `Fri, 31 Dec 9999 23:59:59 GMT`; 253402300800
+  and `u64::MAX` have no text. `read_http` gives the seconds for exactly those texts that `write_http`
+  makes, and None for every other text, including a wrong day of the week, a lowercase month, `UTC`
+  instead of `GMT`, a missing comma, a one-digit day, and the longer obsolete form.
+tests: t_dates::known_moments, t_dates::every_day_comes_back, t_dates::other_texts
 [REQ_SHAKE_128]
 title: SHAKE128
 text: `shake128` is SHAKE128 of FIPS 202: its state is 25 words of 64 bits with the lowest byte of a word first, and
@@ -347,7 +345,6 @@ text: `shake128` is SHAKE128 of FIPS 202: its state is 25 words of 64 bits with 
   gives 9800 bytes whose SHAKE256 first 32 bytes are
   c644e0c001e6a13e161b5fd32b81f110c68cdbf70f7efc2fe3cbc79ce80c9477.
 tests: t_shake::shake128_standard, t_shake::all_lengths_at_once
-
 [REQ_SHAKE_256]
 title: SHAKE256
 text: `shake256` is SHAKE256 of FIPS 202: its state is 25 words of 64 bits with the lowest byte of a word first, and
@@ -363,7 +360,6 @@ text: `shake256` is SHAKE256 of FIPS 202: its state is 25 words of 64 bits with 
   bytes whose SHAKE256 first 32 bytes are
   f0b06360537196d259e026c367b80b3bbd65a37cda136fb71aedb2898f92304e.
 tests: t_shake::shake256_standard, t_shake::all_lengths_at_once
-
 [REQ_SHAKE_STREAM]
 title: Parts and portions of a stream
 text: For both `shake128` and `shake256`, the input is all parts one behind the other: 300 bytes 0, 1, 2 and so on
@@ -371,7 +367,6 @@ text: For both `shake128` and `shake256`, the input is all parts one behind the 
   first 1000 bytes of a stream taken in portions of 0, 1, 2, 3 and so on bytes are the same as 1000 bytes in one
   `take`, and `fill` and `take` in turns go through the same stream as one `take` of 1000 bytes.
 tests: t_shake::parts_make_no_difference, t_shake::portions_make_no_difference
-
 [REQ_MLDSA_KEY]
 title: ML-DSA-87 keys (FIPS 204)
 text: `mldsa` makes an ML-DSA-87 key pair of FIPS 204 from 32 seed bytes, with a 2592-byte public key. The three
@@ -381,7 +376,6 @@ text: `mldsa` makes an ML-DSA-87 key pair of FIPS 204 from 32 seed bytes, with a
   public key and gives its bytes, and gives None for 2591 and for 2593 bytes.
 tests: t_mldsa::nist_key_examples, t_mldsa::hundred_seeds, t_mldsa::signed_message_cases,
   t_mldsa::wrong_signatures_are_refused
-
 [REQ_MLDSA_SIGN]
 title: ML-DSA-87 signing (FIPS 204)
 text: `mldsa` signs with ML-DSA-87 of FIPS 204. With the seed 0, 1, 2, ..., 31, the four listed contexts, messages
@@ -390,7 +384,6 @@ text: `mldsa` signs with ML-DSA-87 of FIPS 204. With the seed 0, 1, 2, ..., 31, 
   and zero random bytes, giving their stated combined digest. A
   context of 256 bytes gives None. The unit is not hardened against somebody who can measure how long signing takes.
 tests: t_mldsa::hundred_seeds, t_mldsa::signed_message_cases, t_mldsa::wrong_signatures_are_refused
-
 [REQ_MLDSA_VERIFY]
 title: ML-DSA-87 verification (FIPS 204)
 text: `mldsa` checks signatures with ML-DSA-87 of FIPS 204. All four signed cases verify under their key, and
@@ -399,7 +392,6 @@ text: `mldsa` checks signatures with ML-DSA-87 of FIPS 204. All four signed case
   key, a signature missing its last byte or having one more, a context of 256 bytes, and a signature with one bit
   changed at every 97th byte.
 tests: t_mldsa::hundred_seeds, t_mldsa::signed_message_cases, t_mldsa::wrong_signatures_are_refused
-
 [REQ_MLDSA_FORM]
 title: ML-DSA-87 signature form (FIPS 204)
 text: `mldsa` reads a signature in the form of FIPS 204 section 6. `Signature::read` takes a right signature and
@@ -407,7 +399,6 @@ text: `mldsa` reads a signature in the form of FIPS 204 section 6. `Signature::r
   524168, and takes 121 and 1048455. In the hint it refuses two places in one polynomial out of order, one place
   twice, a byte behind the last place that isn't zero, a count smaller than the one before, and a last count of 76.
 tests: t_mldsa::signature_form_rules
-
 [REQ_RS256_NUMBERS]
 title: The numbers of an RS256 key
 text: A key is taken only if n has exactly 2048, 3072 or 4096 bits and is odd, if e is odd and between 3 and
@@ -415,7 +406,6 @@ text: A key is taken only if n has exactly 2048, 3072 or 4096 bits and is odd, i
   the tests expect.
 tests: t_rs256::the_example_of_the_rfc, t_rs256::a_longer_key_in_the_other_form,
   t_rs256::broken_keys_are_refused
-
 [REQ_RS256_SIGN]
 title: RS256 signing
 text: RSA falls to a large quantum computer, so this unit is for logins that live for minutes, and what has to be
@@ -429,7 +419,6 @@ text: RSA falls to a large quantum computer, so this unit is for logins that liv
   long signing takes.
 tests: t_rs256::the_example_of_the_rfc, t_rs256::a_longer_key_in_the_other_form,
   t_rs256::lines_may_end_in_two_ways, t_rs256::parts_that_dont_belong_together
-
 [REQ_RS256_KEY]
 title: Reading an RS256 key
 text: A key file is a line `-----BEGIN NAME-----`, lines of base64 of at most 64 characters each, and a line
@@ -457,7 +446,6 @@ text: A key file is a line `-----BEGIN NAME-----`, lines of base64 of at most 64
   file's text in a row of 16 characters.
 tests: t_rs256::a_longer_key_in_the_other_form, t_rs256::lines_may_end_in_two_ways,
   t_rs256::broken_keys_are_refused
-
 [REQ_JSON_READ]
 title: Reading JSON
 text: `Json` is null, a boolean, a number as written, a text, a list or an object with names and values in text
@@ -495,7 +483,6 @@ text: `Json` is null, a boolean, a number as written, a text, a list or an objec
   Names that share a long beginning are told apart, too, and an object of 20,000 of them is read.
 tests: t_json::the_examples_of_the_rfc, t_json::each_kind_of_value,
   t_json::texts_and_their_escapes, t_json::other_texts_are_refused, t_json::deep_and_large
-
 [REQ_JSON_TEXTS]
 title: JSON texts
 text: A JSON text begins with `"`, ends at the next `"` that isn't escaped, and holds a character below 32 only as
@@ -512,7 +499,6 @@ text: A JSON text begins with `"`, ends at the next `"` that isn't escaped, and 
   first half is still "no such escape" at its \. The other refused texts in REQ_JSON_READ are checked by
   other_texts_are_refused.
 tests: t_json::texts_and_their_escapes, t_json::other_texts_are_refused
-
 [REQ_JSON_WRITE]
 title: Writing JSON
 text: `write` writes a value with no blanks, a Number as it stands, null for Null, true or false for Bool, a list

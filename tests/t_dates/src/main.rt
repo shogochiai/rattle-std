@@ -1,0 +1,173 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn main() {
+    known_moments();
+    every_day_comes_back();
+    other_texts();
+}
+
+fn known_moments() {
+    let cases: [(u64, &str, &str); 6] = [
+        (0, "1970-01-01T00:00:00Z", "Thu, 01 Jan 1970 00:00:00 GMT"),
+        (951782400, "2000-02-29T00:00:00Z", "Tue, 29 Feb 2000 00:00:00 GMT"),
+        (1797984000, "2026-12-23T00:00:00Z", "Wed, 23 Dec 2026 00:00:00 GMT"),
+        (
+            4107542399,
+            "2100-02-28T23:59:59Z",
+            "Sun, 28 Feb 2100 23:59:59 GMT",
+        ),
+        (
+            4107542400,
+            "2100-03-01T00:00:00Z",
+            "Mon, 01 Mar 2100 00:00:00 GMT",
+        ),
+        (
+            253402300799,
+            "9999-12-31T23:59:59Z",
+            "Fri, 31 Dec 9999 23:59:59 GMT",
+        ),
+    ];
+    for case in cases {
+        let seconds = case.0;
+        let rfc = case.1;
+        let http = case.2;
+        assert!(dates::write(seconds) == Some(rfc.to_string()));
+        assert!(dates::read(rfc) == Some(seconds));
+        assert!(dates::write_http(seconds) == Some(http.to_string()));
+        assert!(dates::read_http(http) == Some(seconds));
+    }
+    assert!(dates::write(253402300800).is_none());
+    assert!(dates::write(u64::MAX).is_none());
+    assert!(dates::write_http(253402300800).is_none());
+    assert!(dates::write_http(u64::MAX).is_none());
+}
+
+fn rfc_date(text: &str) -> (u64, u64, u64) {
+    let year = text.get(0..4).unwrap_or("").parse::<u64>().unwrap_or(0);
+    let month = text.get(5..7).unwrap_or("").parse::<u64>().unwrap_or(0);
+    let day = text.get(8..10).unwrap_or("").parse::<u64>().unwrap_or(0);
+    (year, month, day)
+}
+
+fn month_number(name: &str) -> u64 {
+    let names: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    for (index, candidate) in names.iter().enumerate() {
+        if *candidate == name {
+            return (index as u64).saturating_add(1);
+        }
+    }
+    0
+}
+
+fn http_date(text: &str) -> (u64, u64, u64) {
+    let day = text.get(5..7).unwrap_or("").parse::<u64>().unwrap_or(0);
+    let month = month_number(text.get(8..11).unwrap_or(""));
+    let year = text.get(12..16).unwrap_or("").parse::<u64>().unwrap_or(0);
+    (year, month, day)
+}
+
+fn leap_year(year: u64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: u64, month: u64) -> u64 {
+    match month {
+        2 => {
+            if leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn weekday_of(day: u64) -> &'static str {
+    let names: [&'static str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    names
+        .get((day % 7) as usize)
+        .copied()
+        .unwrap_or("Thu")
+}
+
+fn every_day_comes_back() {
+    for day in 0..146097u64 {
+        let seconds = day.saturating_mul(86400).saturating_add(day % 86400);
+        let rfc = dates::write(seconds).unwrap_or(String::new());
+        let http = dates::write_http(seconds).unwrap_or(String::new());
+        assert!(rfc.len() == 20);
+        assert!(http.len() == 29);
+        assert!(dates::read(rfc.as_str()) == Some(seconds));
+        assert!(dates::read_http(http.as_str()) == Some(seconds));
+        let date = rfc_date(rfc.as_str());
+        assert!(http_date(http.as_str()) == date);
+        assert!(http.get(0..3).unwrap_or("") == weekday_of(day));
+        let next_seconds = day.saturating_add(1).saturating_mul(86400);
+        let next_rfc = dates::write(next_seconds).unwrap_or(String::new());
+        let next = rfc_date(next_rfc.as_str());
+        let (year, month, day_of_month) = date;
+        let (next_year, next_month, next_day) = next;
+        if next_month == month {
+            assert!(next_year == year);
+            assert!(next_day == day_of_month.saturating_add(1));
+        } else if month == 12 {
+            assert!(next_year == year.saturating_add(1));
+            assert!(next_month == 1);
+            assert!(next_day == 1);
+            assert!(day_of_month == 31);
+        } else {
+            assert!(next_year == year);
+            assert!(next_month == month.saturating_add(1));
+            assert!(next_day == 1);
+            assert!(day_of_month == days_in_month(year, month));
+        }
+    }
+}
+
+fn other_texts() {
+    assert!(dates::read("").is_none());
+    assert!(dates::read("2026-12-23T11:36:01").is_none());
+    assert!(dates::read("2026-12-23T11:36:01z").is_none());
+    assert!(dates::read("2026-12-23t11:36:01Z").is_none());
+    assert!(dates::read("2026-12-23 11:36:01Z").is_none());
+    assert!(dates::read("2026-12-23T11:36:01Z ").is_none());
+    assert!(dates::read("2026-12-23T11:36:01.0Z").is_none());
+    assert!(dates::read("2026-12-23T11:36:01+00:00").is_none());
+    assert!(dates::read("2026-02-29T00:00:00Z").is_none());
+    assert!(dates::read("2100-02-29T00:00:00Z").is_none());
+    assert!(dates::read("2026-13-01T00:00:00Z").is_none());
+    assert!(dates::read("2026-00-10T00:00:00Z").is_none());
+    assert!(dates::read("2026-04-31T00:00:00Z").is_none());
+    assert!(dates::read("2026-04-00T00:00:00Z").is_none());
+    assert!(dates::read("2026-12-23T24:00:00Z").is_none());
+    assert!(dates::read("2026-12-23T11:60:01Z").is_none());
+    assert!(dates::read("2026-12-23T11:36:60Z").is_none());
+    assert!(dates::read("1969-12-31T23:59:59Z").is_none());
+    assert!(dates::read("+026-12-23T11:36:01Z").is_none());
+    assert!(dates::read("２6-12-23T11:36:01Z").is_none());
+    assert!(dates::read("-026-12-23T11:36:01Z").is_none());
+    assert!(dates::read("a026-12-23T11:36:01Z").is_none());
+    assert!(dates::read("202a-12-23T11:36:01Z").is_none());
+    assert!(dates::read("2026-12-23T1a:36:01Z").is_none());
+    assert!(dates::read("2026-1a-23T11:36:01Z").is_none());
+    assert!(dates::read("2026-12-2aT11:36:01Z").is_none());
+    assert!(dates::read("2026-12-23T11:3a:01Z").is_none());
+    assert!(dates::read("2026-12-23T11:36:0aZ").is_none());
+    assert!(dates::read_http("").is_none());
+    assert!(dates::read_http("Thu, 23 Dec 2026 11:36:01 GMT").is_none());
+    assert!(dates::read_http("Wed, 23 dec 2026 11:36:01 GMT").is_none());
+    assert!(dates::read_http("Wed, 23 Dec 2026 11:36:01 UTC").is_none());
+    assert!(dates::read_http("Wed 23 Dec 2026 11:36:01 GMT").is_none());
+    assert!(dates::read_http("Thu, 3 Dec 2026 11:36:01 GMT").is_none());
+    assert!(dates::read_http("Wednesday, 23-Dec-26 11:36:01 GMT").is_none());
+    assert!(dates::read_http("Wed, 2a Dec 2026 11:36:01 GMT").is_none());
+    assert!(dates::read_http("Wed, 23 Dec 2026 1a:36:01 GMT").is_none());
+    assert!(dates::read_http("Wed, 23 Dec a026 11:36:01 GMT").is_none());
+    assert!(dates::read_http("Wed, 23 Dec 2026 11:3a:01 GMT").is_none());
+    assert!(dates::read_http("Wed, 23 Dec 2026 11:36:0a GMT").is_none());
+}
