@@ -1,0 +1,150 @@
+//! Values that look random for tests, the same values for the same seed.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn of_code(code: u64) -> char {
+    char::from_u32(code as u32).unwrap_or('\u{FFFD}')
+}
+
+/// A stream of numbers that look random, and how far it has been used.
+pub struct Chance {
+    state: u64,
+}
+
+impl Chance {
+    /// A stream whose numbers come from `seed`.
+    pub fn new(seed: u64) -> Chance {
+        Chance { state: seed }
+    }
+
+    /// The next number of the stream.
+    pub fn next(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+
+    /// A number below `limit`, or 0 when `limit` is 0, with the edges more often.
+    pub fn below(&mut self, limit: u64) -> u64
+        ensures zero { limit ≡ 0 → result ≡ 0 }
+        ensures under { ¬ (limit ≡ 0) → result < limit }
+    {
+        let n = self.next();
+        if limit == 0 {
+            return 0;
+        }
+        match n % 8 {
+            0 => 0,
+            1 => limit.saturating_sub(1),
+            _ => (n / 8).checked_rem(limit).unwrap_or(0),
+        }
+    }
+
+    /// Two numbers up to `most`, the smaller one first.
+    pub fn pair(&mut self, most: u64) -> (u64, u64)
+        ensures order { result.0 ≤ result.1 }
+        ensures under { result.1 ≤ most }
+    {
+        let larger = self.below(most.saturating_add(1));
+        let smaller = self.below(larger.saturating_add(1));
+        (smaller, larger)
+    }
+
+    /// The item of `all` at a place below its length, or None when it is empty.
+    pub fn one_of<'a, T>(&mut self, all: &'a [T]) -> Option<&'a T> {
+        let length = all.len() as u64;
+        let place = self.below(length);
+        all.get(place as usize)
+    }
+
+    /// Up to `most` bytes.
+    pub fn bytes(&mut self, most: usize) -> Vec<u8> {
+        let length = self.below((most as u64).saturating_add(1)) as usize;
+        let mut out: Vec<u8> = Vec::new();
+        for _ in 0..length {
+            out.push(self.below(256) as u8);
+        }
+        out
+    }
+
+    /// A character of any kind, including control characters and all of Unicode.
+    pub fn character(&mut self) -> char {
+        let n = self.next();
+        match n % 8 {
+            0 => {
+                let special: [char; 12] = [
+                    '"', '\\', '/', '{', '}', '[', ']', ',', ':', ' ', '\t', '\n',
+                ];
+                self.one_of(&special).copied().unwrap_or('"')
+            }
+            1 => of_code(self.below(32)),
+            2 => of_code(self.below(0x781).saturating_add(0x7f)),
+            3 => {
+                let base = self.below(0xf000).saturating_add(0x800);
+                let code = if base >= 0xd800 {
+                    base.saturating_add(0x800)
+                } else {
+                    base
+                };
+                of_code(code)
+            }
+            4 => of_code(self.below(0x100000).saturating_add(0x10000)),
+            _ => of_code(self.below(95).saturating_add(0x20)),
+        }
+    }
+
+    /// Up to `most` characters, each from `character`.
+    pub fn text(&mut self, most: usize) -> String {
+        let length = self.below((most as u64).saturating_add(1)) as usize;
+        let mut out: String = String::new();
+        for _ in 0..length {
+            out.push(self.character());
+        }
+        out
+    }
+
+    /// The same bytes with one small change at one place.
+    pub fn changed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if bytes.is_empty() {
+            let mut out: Vec<u8> = Vec::new();
+            out.push(self.below(256) as u8);
+            return out;
+        }
+        let place = self.below(bytes.len() as u64) as usize;
+        let choice = self.next() % 4;
+        let byte = bytes.get(place).copied().unwrap_or(0);
+        let empty: &[u8] = &[];
+        let mut out: Vec<u8> = Vec::new();
+        match choice {
+            0 => {
+                let mask = self.below(255).saturating_add(1) as u8;
+                let before = bytes.get(0..place).unwrap_or(empty);
+                let after = bytes.get(place.saturating_add(1)..bytes.len()).unwrap_or(empty);
+                out.extend_from_slice(before);
+                out.push(byte ^ mask);
+                out.extend_from_slice(after);
+            }
+            1 => {
+                let before = bytes.get(0..place).unwrap_or(empty);
+                let after = bytes.get(place.saturating_add(1)..bytes.len()).unwrap_or(empty);
+                out.extend_from_slice(before);
+                out.extend_from_slice(after);
+            }
+            2 => {
+                let before = bytes.get(0..place).unwrap_or(empty);
+                let after = bytes.get(place.saturating_add(1)..bytes.len()).unwrap_or(empty);
+                out.extend_from_slice(before);
+                out.push(byte);
+                out.push(byte);
+                out.extend_from_slice(after);
+            }
+            _ => {
+                let before = bytes.get(0..place).unwrap_or(empty);
+                out.extend_from_slice(before);
+            }
+        }
+        out
+    }
+}

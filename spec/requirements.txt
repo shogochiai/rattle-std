@@ -512,3 +512,88 @@ text: `write` writes a value with no blanks, a Number as it stands, null for Nul
   written with \" \\/ \u0008 \u000c \n \r \t; U+0000, U+001F and U+007F are written as \u0000, \u001f and U+007F
   itself.
 tests: t_json::each_kind_of_value, t_json::texts_and_their_escapes
+[REQ_CHANCE_SEED]
+title: A seed gives the same numbers
+text: The first five values of `next` for seed 0 are 16294208416658607535, 7960286522194355700,
+  487617019471545679, 17909611376780542444 and 1961750202426094747. For seed 1234567 they are
+  6457827717110365317, 3203168211198807973, 9817491932198370423, 4593380528125082431 and
+  16408922859458223821. A second `Chance` with the same seed gives the same first five.
+tests: t_chance::known_numbers
+[REQ_CHANCE_BELOW]
+title: `below` stays under its limit
+text: `below(limit)` gives 0 when `limit` is 0, and a number smaller than `limit` when `limit` is not 0.
+tests: t_chance::below_a_limit
+proved: chance::below
+[REQ_CHANCE_PAIR]
+title: `pair` is in order and under `most`
+text: Of what `pair(most)` gives, the first number is not larger than the second, and the second is not
+  larger than `most`.
+tests: t_chance::pairs_in_order
+proved: chance::pair
+[REQ_CHANCE_EDGES]
+title: The edges of `below` and `pair`
+text: `below` takes one number n from `next`, also when `limit` is 0. It gives 0 when `limit` is 0 or n % 8
+  is 0, `limit - 1` when n % 8 is 1, and n / 8 % `limit` otherwise. With seed 7, eight calls of
+  `below(0)` and eight calls of `below(1)` give 0; `below(2)` gives 0, 1, 0, 1, 1, 1, 0, 1; `below(10)`
+  gives 0, 5, 8, 5, 9, 9, 4, 7; `below(256)` gives 186, 195, 64, 57, 59, 255, 30, 223; and
+  `below(u64::MAX)` gives 898886200111546810, 38711171574369475, 2077012718351951168,
+  1344145741037684025, 1043259980687590459, 18446744073709551614, 1079026163427858974 and
+  756493455460423647. After one `below(0)` with seed 7, `next` gives 309689372594955804. With seed
+  6, `below(10)` gives 0. With limit 1000 and each seed from 0 to 999, all results are smaller than
+  1000, 124 are 0 and 127 are 999.
+  `pair` takes the larger number first as `below(most + 1)`, then the smaller one as
+  `below(larger + 1)`, with a sum that would overflow u64 stopping at u64::MAX, and gives
+  `(smaller, larger)`. With seed 3, most 0 gives (0, 0) five times; most 1 gives (1, 1), (1, 1),
+  (0, 0), (0, 0), (0, 1); most 9 gives (1, 1), (5, 9), (0, 0), (0, 0), (2, 5); and most u64::MAX
+  gives (261598678125392381, 261598678125392381) and
+  (168019255589435705, 18446744073709551614). With most 9 and each seed from 0 to 999, no first
+  number is larger than its second and no second one larger than 9; 403 begin with 0, 201 end with 9,
+  424 are the same in both, and all 55 possible pairs come.
+tests: t_chance::below_a_limit, t_chance::pairs_in_order
+[REQ_CHANCE_ITEM]
+title: Choosing an item
+text: `one_of` gives the item at the place `below` gives for the length of the list, and None when there
+  is no item. With seed 5 and [10, 20, 30], eight calls give 10, 10, 30, 10, 20, 10, 30, 10. With
+  seed 5 and no items, it gives None and then `next` gives 13877614986023876344.
+tests: t_chance::one_of_the_items
+[REQ_CHANCE_BYTES]
+title: Random bytes
+text: `bytes(most)` takes its length first as `below(most + 1)` and then each byte as `below(256)`.
+  With `bytes(8)`, seed 0 gives no bytes; seed 1 gives 140, 171, 33, 255, 0, 148, 174, 0; seed 2 gives
+  200, 101; seed 3 gives 255, 255, 57, 50, 224; seed 4 gives 0, 139, 19, 255, 255, 235, 234; and
+  seed 5 gives 0, 40, 40. `bytes(0)` is empty for seeds 0, 1 and 2. With `bytes(20)` and each seed from
+  0 to 999, none is longer than 20, 160 are empty, 159 have 20 bytes, and all together have 9813
+  bytes.
+tests: t_chance::bytes_up_to_a_length
+[REQ_CHANCE_TEXT]
+title: Random text and characters
+text: `text(most)` takes its length first as `below(most + 1)` and then each character with `character`.
+  `character` takes one number n from `next`, and n % 8 chooses the kind: 0 gives one of these twelve
+  in this order: `"`, `\`, `/`, `{`, `}`, `[`, `]`, `,`, `:`, blank, tab, line feed; 1 gives the
+  character with the number `below(32)`; 2 gives 0x7f + `below(0x781)`; 3 gives 0x800 +
+  `below(0xf000)`, and 0x800 more when that is 0xd800 or above; 4 gives 0x10000 + `below(0x100000)`;
+  and 5, 6 and 7 give 0x20 + `below(95)`. With `text(6)`, seed 0 gives "\u{228a9}\u{60e93}",
+  seed 1 gives "Z\u{ffff}: ~ ", seed 2 gives "\u{114}\u{10ffff}\u{fcb0}\u{219f}\u{71cc6}",
+  seed 3 gives "\u{1f}u >", seed 6 gives "", seed 8 gives "\u{1f}\u{1e899}\\\u{275}\u{cd5ee}",
+  seed 10 gives "5\"\u{473}  \\" and seed 11 gives "\r:~". The first `character` of seeds 33,
+  299, 259, 149, 175, 43, 155, 29, 266, 38, 354 and 6 gives the twelve special characters `"`, `\`,
+  `/`, `{`, `}`, `[`, `]`, `,`, `:`, blank, tab and line feed in that order; the first `character` of
+  seeds 1, 4, 12, 17, 9, 3, 2 and 0 gives U+000C, U+007F, U+3C8A, U+FFFF, U+6FD4C, ~, s and w, which
+  are of kinds 1, 2, 3 below 0xd800, 3 at or above 0xd800, 4, 5, 6 and 7. With `text(20)` and each
+  seed from 0 to 999, none has more than 20 characters, 160 are empty, and all together have 9813
+  characters: 1489 below 32, 4580 from 32 to 126, 1262 from 127 to 2047, 1211 from 2048 to 65535, and
+  1271 above.
+tests: t_chance::characters_of_all_kinds
+[REQ_CHANCE_CHANGE]
+title: One small change
+text: In `changed`, if there are no bytes, the result is one byte from `below(256)` and nothing else is
+  taken. Otherwise it takes a place first as `below(length)`, then one number n from `next`; n % 4
+  chooses 0: the byte becomes `byte ^ (1 + below(255))`, 1: the byte is gone, 2: the byte stands
+  there twice, and 3: the byte and all behind it are gone, so the result is never equal to what went
+  in. With b"abcd", seed 0 gives 97, 137, 99, 100; seed 1 gives b"abc"; seed 2 gives b"abbcd"; seed
+  3 gives b"acd"; seed 4 gives b"axcd"; seed 6 gives b"bcd"; seed 9 gives b"aabcd"; and seed 11 gives
+  b"abc". Of no bytes, seeds 0, 1, 2, 3 and 6 give 181, 255, 217, 253 and 0, and the next number
+  after each is 7960286522194355700, 13757245211066428519, 13819372491320860226,
+  12918135221727111561 and 8233034982601383833. With b"abcdefgh" and each seed from 0 to 999, the
+  result is never the same as before; 256 have 9 bytes, 262 have 8, 285 have 7, and 197 have fewer.
+tests: t_chance::one_small_change

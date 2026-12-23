@@ -3,6 +3,7 @@
 What programs in [Rattle](https://github.com/anthropics/rattle) need of Linux and its library doesn't have: starting
 other processes, waiting for them, ending them, and fencing them in. The unit `base64` turns bytes into text and back.
 The unit `dates` writes moments in the RFC 3339 and HTTP date forms GitHub uses and reads them back.
+The unit `chance` gives values for tests to try far beyond the cases an author thought of, the same values for the same seed.
 The unit `json` reads JSON text into values and writes values as JSON text.
 The unit `shake` gives SHAKE128 and SHAKE256, turning bytes into as many other bytes as one asks for.
 

@@ -1,0 +1,351 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn main() {
+    known_numbers();
+    below_a_limit();
+    pairs_in_order();
+    one_of_the_items();
+    bytes_up_to_a_length();
+    characters_of_all_kinds();
+    one_small_change();
+}
+
+fn known_numbers() {
+    let zero_wanted: [u64; 5] = [
+        16294208416658607535,
+        7960286522194355700,
+        487617019471545679,
+        17909611376780542444,
+        1961750202426094747,
+    ];
+    let mut first = chance::Chance::new(0);
+    for wanted in zero_wanted {
+        assert!(first.next() == wanted);
+    }
+    let mut second = chance::Chance::new(0);
+    for wanted in zero_wanted {
+        assert!(second.next() == wanted);
+    }
+    let other_wanted: [u64; 5] = [
+        6457827717110365317,
+        3203168211198807973,
+        9817491932198370423,
+        4593380528125082431,
+        16408922859458223821,
+    ];
+    let mut third = chance::Chance::new(1234567);
+    for wanted in other_wanted {
+        assert!(third.next() == wanted);
+    }
+    let mut fourth = chance::Chance::new(1234567);
+    for wanted in other_wanted {
+        assert!(fourth.next() == wanted);
+    }
+}
+
+fn below_a_limit() {
+    for limit in [0u64, 1] {
+        let mut source = chance::Chance::new(7);
+        for _ in 0..8 {
+            assert!(source.below(limit) == 0);
+        }
+    }
+    let two_wanted: [u64; 8] = [0, 1, 0, 1, 1, 1, 0, 1];
+    let mut two = chance::Chance::new(7);
+    for wanted in two_wanted {
+        assert!(two.below(2) == wanted);
+    }
+    let ten_wanted: [u64; 8] = [0, 5, 8, 5, 9, 9, 4, 7];
+    let mut ten = chance::Chance::new(7);
+    for wanted in ten_wanted {
+        assert!(ten.below(10) == wanted);
+    }
+    let byte_wanted: [u64; 8] = [186, 195, 64, 57, 59, 255, 30, 223];
+    let mut byte = chance::Chance::new(7);
+    for wanted in byte_wanted {
+        assert!(byte.below(256) == wanted);
+    }
+    let max_wanted: [u64; 8] = [
+        898886200111546810,
+        38711171574369475,
+        2077012718351951168,
+        1344145741037684025,
+        1043259980687590459,
+        18446744073709551614,
+        1079026163427858974,
+        756493455460423647,
+    ];
+    let mut max = chance::Chance::new(7);
+    for wanted in max_wanted {
+        assert!(max.below(u64::MAX) == wanted);
+    }
+    let mut zero = chance::Chance::new(7);
+    assert!(zero.below(0) == 0);
+    assert!(zero.next() == 309689372594955804);
+    let mut first_edge = chance::Chance::new(6);
+    assert!(first_edge.below(10) == 0);
+    let mut zero_count = 0u64;
+    let mut last_count = 0u64;
+    for seed in 0..1000u64 {
+        let mut source = chance::Chance::new(seed);
+        let value = source.below(1000);
+        assert!(value < 1000);
+        if value == 0 {
+            zero_count = zero_count.saturating_add(1);
+        }
+        if value == 999 {
+            last_count = last_count.saturating_add(1);
+        }
+    }
+    assert!(zero_count == 124);
+    assert!(last_count == 127);
+}
+
+fn pairs_in_order() {
+    let zero_wanted: [(u64, u64); 5] = [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0)];
+    let mut zero = chance::Chance::new(3);
+    for wanted in zero_wanted {
+        assert!(zero.pair(0) == wanted);
+    }
+    let one_wanted: [(u64, u64); 5] = [(1, 1), (1, 1), (0, 0), (0, 0), (0, 1)];
+    let mut one = chance::Chance::new(3);
+    for wanted in one_wanted {
+        assert!(one.pair(1) == wanted);
+    }
+    let nine_wanted: [(u64, u64); 5] = [(1, 1), (5, 9), (0, 0), (0, 0), (2, 5)];
+    let mut nine = chance::Chance::new(3);
+    for wanted in nine_wanted {
+        assert!(nine.pair(9) == wanted);
+    }
+    let max_wanted: [(u64, u64); 2] = [
+        (261598678125392381, 261598678125392381),
+        (168019255589435705, 18446744073709551614),
+    ];
+    let mut max = chance::Chance::new(3);
+    for wanted in max_wanted {
+        assert!(max.pair(u64::MAX) == wanted);
+    }
+    let mut seen: [bool; 100] = [false; 100];
+    let mut start_zero = 0u64;
+    let mut end_nine = 0u64;
+    let mut equal = 0u64;
+    for seed in 0..1000u64 {
+        let mut source = chance::Chance::new(seed);
+        let pair = source.pair(9);
+        assert!(pair.0 <= pair.1);
+        assert!(pair.1 <= 9);
+        if pair.0 == 0 {
+            start_zero = start_zero.saturating_add(1);
+        }
+        if pair.1 == 9 {
+            end_nine = end_nine.saturating_add(1);
+        }
+        if pair.0 == pair.1 {
+            equal = equal.saturating_add(1);
+        }
+        let place = pair.0.saturating_mul(10).saturating_add(pair.1);
+        if let Some(slot) = seen.get_mut(place as usize) {
+            *slot = true;
+        }
+    }
+    assert!(start_zero == 403);
+    assert!(end_nine == 201);
+    assert!(equal == 424);
+    for first in 0..10u64 {
+        for second in first..10u64 {
+            let place = first.saturating_mul(10).saturating_add(second) as usize;
+            assert!(seen.get(place).copied().unwrap_or(false));
+        }
+    }
+}
+
+fn one_of_the_items() {
+    let items: [u64; 3] = [10, 20, 30];
+    let wanted: [u64; 8] = [10, 10, 30, 10, 20, 10, 30, 10];
+    let mut source = chance::Chance::new(5);
+    for value in wanted {
+        assert!(source.one_of(&items).copied() == Some(value));
+    }
+    let none: [u64; 0] = [];
+    let mut empty = chance::Chance::new(5);
+    assert!(empty.one_of(&none).is_none());
+    assert!(empty.next() == 13877614986023876344);
+}
+
+fn bytes_up_to_a_length() {
+    let cases: [(u64, &[u8]); 6] = [
+        (0, b""),
+        (1, b"\x8c\xab\x21\xff\x00\x94\xae\x00"),
+        (2, b"\xc8\x65"),
+        (3, b"\xff\xff\x39\x32\xe0"),
+        (4, b"\x00\x8b\x13\xff\xff\xeb\xea"),
+        (5, b"\x00\x28\x28"),
+    ];
+    for case in cases {
+        let mut source = chance::Chance::new(case.0);
+        assert!(source.bytes(8) == case.1.to_vec());
+    }
+    for seed in 0..3u64 {
+        let mut source = chance::Chance::new(seed);
+        assert!(source.bytes(0).is_empty());
+    }
+    let mut empty_count = 0u64;
+    let mut full_count = 0u64;
+    let mut total = 0u64;
+    for seed in 0..1000u64 {
+        let mut source = chance::Chance::new(seed);
+        let produced = source.bytes(20);
+        assert!(produced.len() <= 20);
+        if produced.is_empty() {
+            empty_count = empty_count.saturating_add(1);
+        }
+        if produced.len() == 20 {
+            full_count = full_count.saturating_add(1);
+        }
+        total = total.saturating_add(produced.len() as u64);
+    }
+    assert!(empty_count == 160);
+    assert!(full_count == 159);
+    assert!(total == 9813);
+}
+
+fn characters_of_all_kinds() {
+    let cases: [(u64, &str); 8] = [
+        (0, "\u{228a9}\u{60e93}"),
+        (1, "Z\u{ffff}: ~ "),
+        (2, "\u{114}\u{10ffff}\u{fcb0}\u{219f}\u{71cc6}"),
+        (3, "\u{1f}u >"),
+        (6, ""),
+        (8, "\u{1f}\u{1e899}\\\u{275}\u{cd5ee}"),
+        (10, "5\"\u{473}  \\"),
+        (11, "\r:~"),
+    ];
+    for case in cases {
+        let mut source = chance::Chance::new(case.0);
+        assert!(source.text(6) == case.1);
+    }
+    let specials: [(u64, char); 12] = [
+        (33, '"'),
+        (299, '\\'),
+        (259, '/'),
+        (149, '{'),
+        (175, '}'),
+        (43, '['),
+        (155, ']'),
+        (29, ','),
+        (266, ':'),
+        (38, ' '),
+        (354, '\t'),
+        (6, '\n'),
+    ];
+    for case in specials {
+        let mut source = chance::Chance::new(case.0);
+        assert!(source.character() == case.1);
+    }
+    let mut kind_one = chance::Chance::new(1);
+    assert!(kind_one.character() == '\u{c}');
+    let mut kind_two = chance::Chance::new(4);
+    assert!(kind_two.character() == '\u{7f}');
+    let mut kind_three = chance::Chance::new(12);
+    assert!(kind_three.character() == '\u{3c8a}');
+    let mut kind_three_high = chance::Chance::new(17);
+    assert!(kind_three_high.character() == '\u{ffff}');
+    let mut kind_four = chance::Chance::new(9);
+    assert!(kind_four.character() == '\u{6fd4c}');
+    let mut kind_five = chance::Chance::new(3);
+    assert!(kind_five.character() == '~');
+    let mut kind_six = chance::Chance::new(2);
+    assert!(kind_six.character() == 's');
+    let mut kind_seven = chance::Chance::new(0);
+    assert!(kind_seven.character() == 'w');
+    let mut empty_count = 0u64;
+    let mut total = 0u64;
+    let mut below_32 = 0u64;
+    let mut to_126 = 0u64;
+    let mut to_2047 = 0u64;
+    let mut to_65535 = 0u64;
+    let mut above = 0u64;
+    for seed in 0..1000u64 {
+        let mut source = chance::Chance::new(seed);
+        let produced = source.text(20);
+        let count = produced.chars().count();
+        assert!(count <= 20);
+        if count == 0 {
+            empty_count = empty_count.saturating_add(1);
+        }
+        total = total.saturating_add(count as u64);
+        for character in produced.chars() {
+            let code = character as u32;
+            if code < 32 {
+                below_32 = below_32.saturating_add(1);
+            } else if code <= 126 {
+                to_126 = to_126.saturating_add(1);
+            } else if code <= 2047 {
+                to_2047 = to_2047.saturating_add(1);
+            } else if code <= 65535 {
+                to_65535 = to_65535.saturating_add(1);
+            } else {
+                above = above.saturating_add(1);
+            }
+        }
+    }
+    assert!(empty_count == 160);
+    assert!(total == 9813);
+    assert!(below_32 == 1489);
+    assert!(to_126 == 4580);
+    assert!(to_2047 == 1262);
+    assert!(to_65535 == 1211);
+    assert!(above == 1271);
+}
+
+fn one_small_change() {
+    let cases: [(u64, &[u8]); 8] = [
+        (0, b"\x61\x89\x63\x64"),
+        (1, b"abc"),
+        (2, b"abbcd"),
+        (3, b"acd"),
+        (4, b"axcd"),
+        (6, b"bcd"),
+        (9, b"aabcd"),
+        (11, b"abc"),
+    ];
+    for case in cases {
+        let mut source = chance::Chance::new(case.0);
+        assert!(source.changed(b"abcd") == case.1.to_vec());
+    }
+    let empty_cases: [(u64, u8, u64); 5] = [
+        (0, 181, 7960286522194355700),
+        (1, 255, 13757245211066428519),
+        (2, 217, 13819372491320860226),
+        (3, 253, 12918135221727111561),
+        (6, 0, 8233034982601383833),
+    ];
+    for case in empty_cases {
+        let mut source = chance::Chance::new(case.0);
+        assert!(source.changed(b"") == [case.1].to_vec());
+        assert!(source.next() == case.2);
+    }
+    let mut nine = 0u64;
+    let mut eight = 0u64;
+    let mut seven = 0u64;
+    let mut fewer = 0u64;
+    for seed in 0..1000u64 {
+        let mut source = chance::Chance::new(seed);
+        let produced = source.changed(b"abcdefgh");
+        assert!(produced.as_slice() != b"abcdefgh");
+        if produced.len() == 9 {
+            nine = nine.saturating_add(1);
+        } else if produced.len() == 8 {
+            eight = eight.saturating_add(1);
+        } else if produced.len() == 7 {
+            seven = seven.saturating_add(1);
+        } else {
+            fewer = fewer.saturating_add(1);
+        }
+    }
+    assert!(nine == 256);
+    assert!(eight == 262);
+    assert!(seven == 285);
+    assert!(fewer == 197);
+}
