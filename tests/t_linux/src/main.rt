@@ -568,7 +568,7 @@ fn ready_reports_what_can_be_read() {
     let child = linux::start(|| {}).unwrap();
     let pidfd = std::os::linux::pidfd_open(child as u32, 0);
     assert!(pidfd >= 0);
-    assert!(linux::ready(pidfd as i32, -1, 1000) == (true, false));
+    assert!(linux::ready(pidfd as i32, -1, 60000) == (true, false));
     unsafe {
         std::os::linux::close(pidfd as u32);
     }

@@ -46,6 +46,10 @@ or excluded for a reason, every function is proved, and every requirement has a 
   these use, and nothing else. So the body shows the inputs and what is expected of them, and the text says no more than
   the tests show. A changed helper is judged again with every test that uses it, so helpers are short.
 - A test or kit defines no macro, and imports nothing as `assert`, `assert_eq`, `assert_ne` or `panic`.
+- A test never fails because the box is busy. What has to come is waited for up to 60 seconds, in small steps, and a limit
+  that isn't the test's subject is 60 seconds. That something does NOT come is shown by an order of things and not by a
+  short time: the program that should be dead waits for a file, the test makes that file once the program should be dead,
+  waits 400 ms, and finds that nothing was written. A lower bound of a time is fine, an upper one is not.
 
 ## Measuring
 

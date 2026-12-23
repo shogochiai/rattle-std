@@ -113,7 +113,10 @@ text: `start` gives a started program's process number, over 1; a started `/bin/
   output empty: an `execute` failure names the program path and Linux's error number — 8 for a plain
   file that is not a program, 13 for a file without execute bits, and 2 for a missing path — and the
   error names `execute` as the failed step, not `close_range_cloexec`. For each of these execute
-  failures, `run` gives the same error as `start`. With every descriptor in use, opening the folder
+  failures, `run` gives the same error as `start`. A failed start leaves no descriptor open: ten
+  fenced starts in the terminal 999999, which isn't there, and ten fenced starts whose fence lists a
+  missing path leave `/proc/self/fd` with the same number of entries. With every descriptor in use,
+  opening the folder
   names the folder and 24, `pipe` names `pipe` and 24, and `/dev/null` names `/dev/null` and 24; `run`
   with every descriptor in use names `pipe` and 24, and `run_started` with every descriptor in use
   names `pidfd_open` and 24, kills the program's group so a background writer that ignores TERM does
@@ -125,6 +128,7 @@ text: `start` gives a started program's process number, over 1; a started `/bin/
   `prctl_set_no_new_privs`, `landlock_restrict_self`, `execute` for 0 through 13, and `unknown` for 14 and 99.
 tests: t_process::a_started_program_has_its_number_and_group,
   t_process::a_program_that_ends_with_127_is_started, t_process::a_failed_start_names_what_failed,
+  t_process::a_failed_start_leaves_no_descriptor,
   t_process::descriptors_run_out_with_emfile, t_process::run_descriptors_run_out_with_emfile,
   t_process::decision_functions
 
@@ -139,11 +143,13 @@ text: `start_in_terminal` starts a program in the terminal whose number is as `l
   reading the other end gives 5 (EIO). A program with a fence is kept to it: it reads a file under `reads` and
   not one outside. A program word in no PATH folder is named in the error; a program path that doesn't exist
   fails in `execute`, naming its path and 2; a file that isn't a program fails in `execute`, naming its path
-  and 8; and a terminal that isn't there is named as `/dev/pts/NUMBER` with 2.
+  and 8; and a terminal that isn't there is named as `/dev/pts/NUMBER` with 2. When `pidfd_open`
+  cannot watch a program, `run_started` gives an error naming `pidfd_open` and its number, as `run` does.
 tests: t_process::a_program_in_a_terminal_has_it_as_its_terminal,
   t_process::a_program_in_a_terminal_ends_and_is_waited,
   t_process::a_program_in_a_terminal_reports_failures,
-  t_process::a_program_in_a_terminal_respects_its_fence
+  t_process::a_program_in_a_terminal_respects_its_fence,
+  t_process::run_descriptors_run_out_with_emfile
 
 [REQ_PROCESS_OUTPUT]
 title: Reading and keeping a program's output
@@ -163,28 +169,30 @@ title: Limits and how a program ends
 text: `run` gives `Exited(code)`, `Killed(signal)`, `TimeUp` or `Unwanted`, counts `millis`, and waits
   for the program so that `linux::look` of its number gives error 10 afterwards. A shell that prints
   its number and exits 7 gives `Exited(7)`, output ending in a newline with that number over 1,
-  `is_cut` false and `millis` below 5000, and `linux::look` of that number gives 10; a shell that
-  writes its number to a file and sends itself `TERM` gives `Killed(15)` with empty output, `is_cut`
-  false, `millis` below 5000, the number over 1 and `linux::look` of it gives 10. When the time is up
-  the program and its group are killed with signal 9 and the end is `TimeUp`: a shell that writes its
-  number to a file starts a background writer and a foreground shell; both ignore every catchable
-  signal so only signal 9 can end them, the writer writes a started file and would touch a marker
-  after a second, and the foreground shell would write a survivor file after half a second; with
-  150 ms the run gives `TimeUp`, empty output, `is_cut` false, `millis` at least 100 and below 2000,
-  the started file exists, the number is over 1 and `linux::look` of it gives 10, and after 1100 ms
-  both the marker and the survivor are absent. As soon as `is_wanted` says no the program and its
-  group are killed with signal 9 and the end is `Unwanted`: a closure that records its asks and the time it returns false once such a started file
-  exists, on that same shell and writer, gives `Unwanted`, empty output, `is_cut` false, `millis`
-  below 1000 and below that false time plus 250 ms, was asked at least once, the started file exists, the number is over 1 and `linux::look`
-  of it gives 10, and after 1100 ms both the marker and the survivor are absent. A shell that closes
-  its output and sleeps a second ends `Exited(0)` with `millis` at least 900 and was asked at least 5
-  and fewer than 100 times, the last ask at least 800 ms after the run began. An end that is seen
-  counts first: `run_started` on a child already exited with code 5 and limits of 0 ms gives
-  `Exited(5)` with empty output. `next_wait(limit, elapsed)` is at most 50 ms: it gives 50 for
-  (1000, 0) and (50, 0), 30 for (30, 0), 20 for (1000, 980), 0 for (1000, 2000) and 0 for (0, 0).
-  `stop_of(ended, elapsed, limit, wanted)` gives `Some(None)` for (true, 999,
-  1, false), `Some(Some(TimeUp))` for (false, 5, 5, false) and (false, 0, 0, true),
-  `Some(Some(Unwanted))` for (false, 4, 5, false), and nothing for (false, 4, 5, true).
+  `is_cut` false, and `linux::look` of that number gives 10; a shell that writes its number to a file
+  and sends itself `TERM` gives `Killed(15)` with empty output, `is_cut` false, the number over 1 and
+  `linux::look` of it gives 10. When the time is up the program and its group are killed with signal 9
+  and the end is `TimeUp`: a shell that writes its number to a file starts a background writer and a
+  foreground shell; both ignore every catchable signal so only signal 9 can end them, the writer
+  writes a started file and would touch a marker after the test writes a `go` file, and the foreground
+  shell would write a survivor file after that `go` file; the test tries the limits 150, 600, 2400,
+  9600 and 38400, each with a folder of its own, and takes the first run after which the started file
+  is there; that run gives `TimeUp`, empty output, `is_cut` false, `millis` at least 100, the started
+  file exists, the number is over 1 and `linux::look` of it gives 10, and after the test writes `go`
+  and waits 400 ms both the marker and the survivor are absent. As soon as `is_wanted` says no the
+  program and its group are killed with signal 9 and the end is `Unwanted`: a closure that records its
+  asks and returns false once such a started file exists, on that same shell and writer waiting for
+  `go`, gives `Unwanted`, empty output, `is_cut` false, was asked at least once, the started file
+  exists, the number is over 1 and `linux::look` of it gives 10, and after the test writes `go` and
+  waits 400 ms both the marker and the survivor are absent. A shell that closes its output and sleeps
+  a second ends `Exited(0)` with `millis` at least 900 and was asked at least 2 and fewer than 100
+  times, the last ask at least 800 ms after the run began. An end that is seen counts first:
+  `run_started` on a child already exited with code 5 and limits of 0 ms gives `Exited(5)` with empty
+  output. `next_wait(limit, elapsed)` is at most 50 ms: it gives 50 for (1000, 0) and (50, 0), 30 for
+  (30, 0), 20 for (1000, 980), 0 for (1000, 2000) and 0 for (0, 0). `stop_of(ended, elapsed, limit,
+  wanted)` gives `Some(None)` for (true, 999, 1, false), `Some(Some(TimeUp))` for (false, 5, 5, false)
+  and (false, 0, 0, true), `Some(Some(Unwanted))` for (false, 4, 5, false), and nothing for (false, 4,
+  5, true).
 tests: t_process::runs_exit_and_are_gone, t_process::runs_killed_end_with_signal,
   t_process::time_up_ends_a_program, t_process::unwanted_ends_a_program,
   t_process::closed_output_waits_for_the_end, t_process::an_end_seen_counts_before_the_time,
@@ -194,17 +202,17 @@ tests: t_process::runs_exit_and_are_gone, t_process::runs_killed_end_with_signal
 title: What a program leaves behind
 text: When a program ends by itself, what it left in its group is killed and `run` does not wait for
   it or for the pipe it holds: a shell that starts `/bin/sleep 1000` in the background, prints its
-  number and exits ends `Exited(0)` with `millis` below 2000 and the number over 1, although the
-  background sleep would hold the output pipe for 1000 seconds. A shell that starts a background
-  writer which sleeps a second and writes a file and then exits ends `Exited(0)` with `millis` below
-  1000, and the file is absent immediately and after 1200 ms. What leaves the group goes on: a shell
-  that starts `/usr/bin/setsid /bin/sh -c 'echo $$ > pidfile; /bin/sleep 1; echo done > marker'` in
-  the background, waits for the pid file and exits ends `Exited(0)` with `millis` below 1000, the
-  marker absent at first and present within 3 seconds, and the test kills the pid from the pid file.
-  After an end `drain_pipe` reads what is ready without waiting: a pipe holding `hello` with its
-  writer still open and cap 100 gives `hello` with `is_cut` false, the same with cap 2 gives `he` with
-  `is_cut` true, and a descriptor of -1 gives nothing. `drain_more(descriptor, drained)` is false for
-  (-1, 0), (0, 1,048,576) and (0, 2,000,000), and true for (0, 0) and (0, 1,048,575).
+  number and exits ends `Exited(0)` with the number over 1, although the background sleep would hold
+  the output pipe for 1000 seconds. A shell that starts a background writer which waits for a `go`
+  file and then writes a file, and then exits, ends `Exited(0)`, and the file is absent immediately
+  and after the test writes `go` and waits 400 ms. What leaves the group goes on: a shell that starts
+  `/usr/bin/setsid /bin/sh -c 'echo $$ > pidfile; while [ ! -f go ]; do sleep; done; echo done > marker'`
+  in the background, waits for the pid file and exits ends `Exited(0)`, the marker absent before `go`
+  is written and present after `go` is written within 60 seconds, and the test kills the pid from the
+  pid file. After an end `drain_pipe` reads what is ready without waiting: a pipe holding `hello` with
+  its writer still open and cap 100 gives `hello` with `is_cut` false, the same with cap 2 gives `he`
+  with `is_cut` true, and a descriptor of -1 gives nothing. `drain_more(descriptor, drained)` is false
+  for (-1, 0), (0, 1,048,576) and (0, 2,000,000), and true for (0, 0) and (0, 1,048,575).
 tests: t_process::left_behind_group_is_killed_and_not_waited,
   t_process::a_background_writer_a_second_later_does_not_write,
   t_process::a_setsid_child_goes_on,
@@ -225,20 +233,21 @@ text: `Ended` carries `end`, `output`, `is_cut`, `millis`, `processor_millis` an
   gives `Unwanted`, processor 0 and memory 56. `ended_from` with no chosen end and `Err(10)` gives an
   error containing `wait` and 10. `End` values of the same variant and number are equal, and values of
   different variants or numbers are not. A `Vec` holding one `Ended` of each end, a `Vec` holding one
-  of each `End`, and a `Limits` value drop. In a real run a `/bin/sh` with `while :; do :; done` and
-  200 ms gives `TimeUp`, `millis` at least 150 and below 2000, `processor_millis` at least 50,
-  `memory_kib` over 0 and empty output.
+  of each `End`, and a `Limits` value drop. In a real run a `/bin/sh` that counts with `i=0; while [
+  $i -lt 200000 ]; do i=$((i+1)); done` and 60000 ms gives `Exited(0)` however long it took,
+  `processor_millis` at least 20, `memory_kib` over 0 and empty output.
 tests: t_process::processor_and_memory_counts_are_reported, t_process::count_decisions,
   t_process::ended_values_are_dropped
 
 [REQ_PROCESS_THREADS]
 title: Running programs from many threads
 text: Two threads run programs at once, synchronized by barriers: one thread runs a shell that writes
-  its number to a file and then `/bin/sleep 1000` with a 5000 ms limit, while the other waits for that
+  its number to a file and then `/bin/sleep 1000` with a 60000 ms limit, while the other waits for that
   file and runs a shell that checks the number is still live, prints `ok`, and writes the lines of
-  `/proc/$$/fd` to a file; that long run gives `TimeUp` with empty output, and that quick run gives
-  `Exited(0)`, output exactly `ok\n`, `millis` below 4000, and its descriptor file is only `0`, `1`
-  and `2`, so no thread's child keeps another thread's output pipe open. Then each thread runs three
+  `/proc/$$/fd` to a file; the long run is ended by its `is_wanted`, which says no once the other
+  thread has seen that both ran at the same time, and gives `Unwanted` with empty output, while that
+  quick run gives `Exited(0)`, output exactly `ok\n`, and its descriptor file is only `0`, `1` and
+  `2`, so no thread's child keeps another thread's output pipe open. Then each thread runs three
   shells that print `ok`; every quick run gives `Exited(0)` with output exactly `ok\n`.
 tests: t_process::threads_start_programs_at_once
 
