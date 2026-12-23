@@ -253,7 +253,7 @@ Tests: t_mldsa::nist_key_examples, t_mldsa::hundred_seeds, t_mldsa::signed_messa
 
 ML-DSA-87 signing (FIPS 204)
 
-`mldsa` signs with ML-DSA-87 of FIPS 204. With the seed 0, 1, 2, ..., 31, the four listed contexts, messages and random bytes give the four stated SHAKE256-32 signature digests; the first two retry after an attempt with more than 75 hints, and all four verify under the key. The hundred seeds sign the empty message with empty context and zero random bytes, giving their stated combined digest, and the hundred complete in less than 10 seconds. A context of 256 bytes gives None. The unit is not hardened against somebody who can measure how long signing takes.
+`mldsa` signs with ML-DSA-87 of FIPS 204. With the seed 0, 1, 2, ..., 31, the four listed contexts, messages and random bytes give the four stated SHAKE256-32 signature digests; the first two retry after an attempt with more than 75 hints, and all four verify under the key. The hundred seeds sign the empty message with empty context and zero random bytes, giving their stated combined digest. A context of 256 bytes gives None. The unit is not hardened against somebody who can measure how long signing takes.
 
 Tests: t_mldsa::hundred_seeds, t_mldsa::signed_message_cases, t_mldsa::wrong_signatures_are_refused
 

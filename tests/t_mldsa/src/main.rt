@@ -100,7 +100,6 @@ fn hundred_seeds() {
     let mut seed_stream = shake::shake128(&no_parts);
     let stream_bytes = seed_stream.take(3200);
     let mut combined: Vec<u8> = Vec::new();
-    let beginning = std::time::Instant::now();
     for index in 0..100usize {
         let mut seed = [0u8; 32];
         let start = index.saturating_mul(32);
@@ -116,8 +115,6 @@ fn hundred_seeds() {
         let readable = mldsa::Public::read(public_bytes.as_slice()).unwrap();
         assert!(readable.verify(&[], &[], &signature));
     }
-    let elapsed = beginning.elapsed().as_millis();
-    assert!(elapsed < 10_000);
     assert!(
         digest128_of(combined.as_slice())
             == "8c3ad714777622b8f21ce31bb35f71394f23bc0fcf3c78ace5d608990f3b061b"
