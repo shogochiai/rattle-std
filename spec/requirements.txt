@@ -332,3 +332,42 @@ text: `decode` gives the bytes for exactly those texts that `encode` makes, and 
   four, and no `=` is taken.
 tests: t_base64::the_examples_of_the_rfc, t_base64::all_short_lists_come_back,
   t_base64::other_texts_are_refused
+
+[REQ_SHAKE_128]
+title: SHAKE128
+text: `shake128` is SHAKE128 of FIPS 202: its state is 25 words of 64 bits with the lowest byte of a word first, and
+  its output blocks are 168 bytes. Behind the input comes one byte 0x1f,
+  then zeros to the end of the last 168-byte block, and the highest bit of the last byte of that block is flipped
+  (^ 0x80), so one free byte becomes 0x9f. Each block is xored into the first words of the state and the state is
+  permuted. Output takes the first 168 bytes of the state, permutes the state for the next block, and gives as many
+  bytes as asked. 32 bytes of SHAKE128 of nothing are
+  7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26; bytes 480 to 511 of SHAKE128 of 200 bytes
+  0xa3 are 44c9fb359fd56ac0a9a75a743cff6862f17d7259ab075216c0699511643b6439; and taking the first n%50 bytes of
+  SHAKE128 of m(n) behind each other for n = 0 to 400, where m(n) is n bytes 0, 1, 2 and so on each modulo 251,
+  gives 9800 bytes whose SHAKE256 first 32 bytes are
+  c644e0c001e6a13e161b5fd32b81f110c68cdbf70f7efc2fe3cbc79ce80c9477.
+tests: t_shake::shake128_standard, t_shake::all_lengths_at_once
+
+[REQ_SHAKE_256]
+title: SHAKE256
+text: `shake256` is SHAKE256 of FIPS 202: its state is 25 words of 64 bits with the lowest byte of a word first, and
+  its output blocks are 136 bytes. Behind the input comes one byte 0x1f,
+  then zeros to the end of the last 136-byte block, and the highest bit of the last byte of that block is flipped
+  (^ 0x80), so one free byte becomes 0x9f. Each block is xored into the first words of the state and the state is
+  permuted. Output takes the first 136 bytes of the state, permutes the state for the next block, and gives as many
+  bytes as asked. 64 bytes of SHAKE256 of nothing are
+  46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be;
+  bytes 480 to 511 of SHAKE256 of 200 bytes 0xa3 are
+  6a1a9d7846436e4dca5728b6f760eef0ca92bf0be5615e96959d767197a0beeb; and taking the first n%50 bytes of SHAKE256
+  of m(n) behind each other for n = 0 to 400, where m(n) is n bytes 0, 1, 2 and so on each modulo 251, gives 9800
+  bytes whose SHAKE256 first 32 bytes are
+  f0b06360537196d259e026c367b80b3bbd65a37cda136fb71aedb2898f92304e.
+tests: t_shake::shake256_standard, t_shake::all_lengths_at_once
+
+[REQ_SHAKE_STREAM]
+title: Parts and portions of a stream
+text: For both `shake128` and `shake256`, the input is all parts one behind the other: 300 bytes 0, 1, 2 and so on
+  each modulo 251 as one part, as 300 parts of one byte and with empty parts between them give the same stream. The
+  first 1000 bytes of a stream taken in portions of 0, 1, 2, 3 and so on bytes are the same as 1000 bytes in one
+  `take`, and `fill` and `take` in turns go through the same stream as one `take` of 1000 bytes.
+tests: t_shake::parts_make_no_difference, t_shake::portions_make_no_difference

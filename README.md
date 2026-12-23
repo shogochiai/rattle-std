@@ -2,6 +2,7 @@
 
 What programs in [Rattle](https://github.com/anthropics/rattle) need of Linux and its library doesn't have: starting
 other processes, waiting for them, ending them, and fencing them in. The unit `base64` turns bytes into text and back.
+The unit `shake` gives SHAKE128 and SHAKE256, turning bytes into as many other bytes as one asks for.
 
 Every path through the code is taken by a test or excluded for a reason, every function is proved, and every
 requirement in `spec/requirements.txt` has a test that a judge found to test it. What is taken on trust is what the

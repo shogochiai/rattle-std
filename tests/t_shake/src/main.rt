@@ -1,0 +1,221 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn main() {
+    shake128_standard();
+    shake256_standard();
+    all_lengths_at_once();
+    parts_make_no_difference();
+    portions_make_no_difference();
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    let digits = b"0123456789abcdef";
+    let mut text = String::new();
+    for byte in bytes {
+        let high = (*byte >> 4) as usize;
+        let low = (*byte & 15) as usize;
+        text.push(digits.get(high).copied().unwrap_or(b'?') as char);
+        text.push(digits.get(low).copied().unwrap_or(b'?') as char);
+    }
+    text
+}
+
+fn bytes_upto(n: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for index in 0..n {
+        bytes.push((index % 251) as u8);
+    }
+    bytes
+}
+
+fn bytes_of_a3(n: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for _ in 0..n {
+        bytes.push(0xa3u8);
+    }
+    bytes
+}
+
+fn short_streams(use_128: bool) -> Vec<u8> {
+    let mut joined = Vec::new();
+    for n in 0..=400usize {
+        let input = bytes_upto(n);
+        let parts: [&[u8]; 1] = [input.as_slice()];
+        let mut stream = if use_128 {
+            shake::shake128(&parts)
+        } else {
+            shake::shake256(&parts)
+        };
+        let piece = stream.take(n % 50);
+        for byte in piece.iter() {
+            joined.push(*byte);
+        }
+    }
+    joined
+}
+
+fn shake128_standard() {
+    let empty: [&[u8]; 0] = [];
+    let mut from_empty = shake::shake128(&empty);
+    assert!(
+        hex_of(&from_empty.take(32))
+            == "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"
+    );
+
+    let input = bytes_of_a3(200);
+    let parts: [&[u8]; 1] = [input.as_slice()];
+    let mut long = shake::shake128(&parts);
+    let _skipped = long.take(480);
+    assert!(
+        hex_of(&long.take(32)) == "44c9fb359fd56ac0a9a75a743cff6862f17d7259ab075216c0699511643b6439"
+    );
+}
+
+fn shake256_standard() {
+    let empty: [&[u8]; 0] = [];
+    let mut from_empty = shake::shake256(&empty);
+    assert!(
+        hex_of(&from_empty.take(64))
+            == "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be"
+    );
+
+    let input = bytes_of_a3(200);
+    let parts: [&[u8]; 1] = [input.as_slice()];
+    let mut long = shake::shake256(&parts);
+    let _skipped = long.take(480);
+    assert!(
+        hex_of(&long.take(32)) == "6a1a9d7846436e4dca5728b6f760eef0ca92bf0be5615e96959d767197a0beeb"
+    );
+}
+
+fn all_lengths_at_once() {
+    let with_128 = short_streams(true);
+    assert!(with_128.len() == 9800);
+    let parts_128: [&[u8]; 1] = [with_128.as_slice()];
+    let mut digest_128 = shake::shake256(&parts_128);
+    assert!(
+        hex_of(&digest_128.take(32))
+            == "c644e0c001e6a13e161b5fd32b81f110c68cdbf70f7efc2fe3cbc79ce80c9477"
+    );
+
+    let with_256 = short_streams(false);
+    assert!(with_256.len() == 9800);
+    let parts_256: [&[u8]; 1] = [with_256.as_slice()];
+    let mut digest_256 = shake::shake256(&parts_256);
+    assert!(
+        hex_of(&digest_256.take(32))
+            == "f0b06360537196d259e026c367b80b3bbd65a37cda136fb71aedb2898f92304e"
+    );
+}
+
+fn parts_make_no_difference() {
+    let input = bytes_upto(300);
+    let whole_parts: [&[u8]; 1] = [input.as_slice()];
+    let (single_chunks, _) = input.as_chunks::<1>();
+    let mut single_parts: Vec<&[u8]> = Vec::new();
+    for chunk in single_chunks.iter() {
+        single_parts.push(chunk.as_slice());
+    }
+    let mut spaced_parts: Vec<&[u8]> = Vec::new();
+    for chunk in single_chunks.iter() {
+        spaced_parts.push(&[]);
+        spaced_parts.push(chunk.as_slice());
+    }
+    spaced_parts.push(&[]);
+
+    let mut whole128 = shake::shake128(&whole_parts);
+    let expected128 = whole128.take(1000);
+    let mut single128 = shake::shake128(&single_parts);
+    assert!(single128.take(1000) == expected128);
+    let mut spaced128 = shake::shake128(&spaced_parts);
+    assert!(spaced128.take(1000) == expected128);
+
+    let mut whole256 = shake::shake256(&whole_parts);
+    let expected256 = whole256.take(1000);
+    let mut single256 = shake::shake256(&single_parts);
+    assert!(single256.take(1000) == expected256);
+    let mut spaced256 = shake::shake256(&spaced_parts);
+    assert!(spaced256.take(1000) == expected256);
+}
+
+fn portions_make_no_difference() {
+    let input = bytes_upto(300);
+    let parts: [&[u8]; 1] = [input.as_slice()];
+
+    let mut one128 = shake::shake128(&parts);
+    let whole128 = one128.take(1000);
+    let mut many128 = shake::shake128(&parts);
+    let mut joined128: Vec<u8> = Vec::new();
+    let mut size128 = 0usize;
+    while joined128.len() < 1000 {
+        let piece = many128.take(size128);
+        for byte in piece.iter() {
+            joined128.push(*byte);
+        }
+        size128 = size128.saturating_add(1);
+    }
+    assert!(joined128.get(..1000).unwrap_or(&[]) == whole128.as_slice());
+
+    let mut one256 = shake::shake256(&parts);
+    let whole256 = one256.take(1000);
+    let mut many256 = shake::shake256(&parts);
+    let mut joined256: Vec<u8> = Vec::new();
+    let mut size256 = 0usize;
+    while joined256.len() < 1000 {
+        let piece = many256.take(size256);
+        for byte in piece.iter() {
+            joined256.push(*byte);
+        }
+        size256 = size256.saturating_add(1);
+    }
+    assert!(joined256.get(..1000).unwrap_or(&[]) == whole256.as_slice());
+
+    let mut mixed128 = shake::shake128(&parts);
+    let mut gathered128: Vec<u8> = Vec::new();
+    let mut turn128 = 0usize;
+    let mut buffer128 = [0u8; 13];
+    while gathered128.len() < 1000 {
+        if turn128 % 2 == 0 {
+            mixed128.fill(&mut buffer128);
+            for byte in buffer128.iter() {
+                gathered128.push(*byte);
+            }
+        } else {
+            let piece = mixed128.take(7);
+            for byte in piece.iter() {
+                gathered128.push(*byte);
+            }
+        }
+        turn128 = turn128.saturating_add(1);
+    }
+    assert!(gathered128.get(..1000).unwrap_or(&[]) == whole128.as_slice());
+
+    let mut mixed256 = shake::shake256(&parts);
+    let mut gathered256: Vec<u8> = Vec::new();
+    let mut turn256 = 0usize;
+    let mut buffer256 = [0u8; 13];
+    while gathered256.len() < 1000 {
+        if turn256 % 2 == 0 {
+            mixed256.fill(&mut buffer256);
+            for byte in buffer256.iter() {
+                gathered256.push(*byte);
+            }
+        } else {
+            let piece = mixed256.take(7);
+            for byte in piece.iter() {
+                gathered256.push(*byte);
+            }
+        }
+        turn256 = turn256.saturating_add(1);
+    }
+    assert!(gathered256.get(..1000).unwrap_or(&[]) == whole256.as_slice());
+
+    let mut boundary = shake::shake128(&parts);
+    let mut exact = [0u8; 168];
+    boundary.fill(&mut exact);
+    assert!(exact.as_slice() == whole128.get(..168).unwrap_or(&[]));
+    let mut after = [0u8; 5];
+    boundary.fill(&mut after);
+    assert!(after.as_slice() == whole128.get(168..173).unwrap_or(&[]));
+}
