@@ -520,6 +520,21 @@ text: `write` writes a value with no blanks, a Number as it stands, null for Nul
   written with \" \\/ \u0008 \u000c \n \r \t; U+0000, U+001F and U+007F are written as \u0000, \u001f and U+007F
   itself.
 tests: t_json::each_kind_of_value, t_json::texts_and_their_escapes
+[REQ_JSON_FORMS]
+title: One value in many forms
+text: However a value is written, `read` gives the value, and `write` gives its one form: with blanks wherever
+  they may stand, each character of a text as itself or as an escape with small or large hexadecimal digits,
+  and a half of a pair that stands alone as U+FFFD. A name that comes twice in an object is refused, also if
+  it is written in two ways.
+tests: t_json::values_in_many_forms, t_json::a_name_in_two_forms
+[REQ_JSON_EXACT]
+title: Nothing else is taken
+text: A text of JSON in which one byte is changed, doubled or gone, which is cut off, or into which one
+  character is put, is refused or means something else, except for blanks, the size of hexadecimal digits and
+  the `\` before a `/`. What is taken is what stands there: without an escape in it, `write` gives the same
+  text without the blanks. Of the texts of up to five characters out of 0, 1, -, +, . and e exactly the
+  numbers of RFC 8259 are taken.
+tests: t_json::one_small_change, t_json::all_short_numbers
 [REQ_CHANCE_SEED]
 title: A seed gives the same numbers
 text: The first five values of `next` for seed 0 are 16294208416658607535, 7960286522194355700,

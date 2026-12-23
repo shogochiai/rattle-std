@@ -7,6 +7,10 @@ fn main() {
     texts_and_their_escapes();
     other_texts_are_refused();
     deep_and_large();
+    values_in_many_forms();
+    a_name_in_two_forms();
+    one_small_change();
+    all_short_numbers();
 }
 
 fn said(text: &str) -> String {
@@ -343,4 +347,954 @@ fn deep_and_large() {
     }
     source.push('"');
     assert!(said(source.as_str()) == source);
+}
+
+fn hex_lower(value: u32) -> char {
+    let digits = b"0123456789abcdef";
+    digits.get(value as usize).copied().unwrap_or(b'0') as char
+}
+
+fn push_hex_lower(out: &mut String, value: u32) {
+    out.push(hex_lower(value & 15));
+}
+
+fn push_hex4_free(out: &mut String, value: u32, source: &mut chance::Chance) {
+    out.push('\\');
+    out.push('u');
+    let shifts: [u32; 4] = [12, 8, 4, 0];
+    for shift in shifts {
+        let digit = hex_lower((value >> shift) & 15);
+        let chosen = if source.below(2) == 0 {
+            digit.to_ascii_uppercase()
+        } else {
+            digit
+        };
+        out.push(chosen);
+    }
+}
+
+fn push_one_char(character: char, out: &mut String) {
+    match character {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        _ => {
+            let code = character as u32;
+            if code < 32 {
+                out.push_str("\\u00");
+                push_hex_lower(out, (code >> 4) & 15);
+                push_hex_lower(out, code & 15);
+            } else {
+                out.push(character);
+            }
+        }
+    }
+}
+
+fn push_short_char(character: char, out: &mut String) {
+    match character {
+        '/' => out.push_str("\\/"),
+        '\u{0008}' => out.push_str("\\b"),
+        '\u{000c}' => out.push_str("\\f"),
+        _ => push_one_char(character, out),
+    }
+}
+
+fn push_free_escape(character: char, out: &mut String, source: &mut chance::Chance) {
+    let code = character as u32;
+    if code >= 0x10000 {
+        let value = code.saturating_sub(0x10000);
+        let high = 0xD800u32.saturating_add(value >> 10);
+        let low = 0xDC00u32.saturating_add(value & 0x3ff);
+        push_hex4_free(out, high, source);
+        push_hex4_free(out, low, source);
+    } else {
+        push_hex4_free(out, code, source);
+    }
+}
+
+fn make_text(source: &mut chance::Chance, text: &str, halves: bool) -> (String, String) {
+    let mut free = String::new();
+    let mut one = String::new();
+    free.push('"');
+    one.push('"');
+    for character in text.chars() {
+        if halves && source.below(16) == 3 {
+            let high = source.below(2) == 0;
+            let base = if high { 0xD800u32 } else { 0xDC00u32 };
+            let offset = source.below(0x400) as u32;
+            push_hex4_free(&mut free, base.saturating_add(offset), source);
+            one.push('\u{FFFD}');
+        }
+        if source.below(2) == 0 {
+            push_free_escape(character, &mut free, source);
+        } else {
+            push_short_char(character, &mut free);
+        }
+        push_one_char(character, &mut one);
+    }
+    free.push('"');
+    one.push('"');
+    (free, one)
+}
+
+fn random_blanks(source: &mut chance::Chance) -> String {
+    let blanks: [char; 4] = [' ', '\t', '\n', '\r'];
+    let count = source.below(3) as usize;
+    let mut out = String::new();
+    for _ in 0..count {
+        let chosen = source.one_of(&blanks).copied().unwrap_or(' ');
+        out.push(chosen);
+    }
+    out
+}
+
+fn make_number(source: &mut chance::Chance) -> String {
+    let mut text = String::new();
+    if source.below(2) == 0 {
+        text.push('-');
+    }
+    let whole = source.below(u64::MAX);
+    text.push_str(format!("{}", whole).as_str());
+    if source.below(3) == 1 {
+        text.push('.');
+        let fraction = source.below(1000);
+        text.push_str(format!("{}", fraction).as_str());
+    }
+    if source.below(3) == 1 {
+        let markers: [&str; 4] = ["e", "E", "e+", "E-"];
+        let marker = source.one_of(&markers).copied().unwrap_or("e");
+        text.push_str(marker);
+        let exponent = source.below(100);
+        text.push_str(format!("{}", exponent).as_str());
+    }
+    text
+}
+
+fn make_list(
+    source: &mut chance::Chance,
+    depth: usize,
+    spaced: bool,
+    halves: bool,
+) -> (String, String) {
+    let count = source.below(4) as usize;
+    let mut free = String::from("[");
+    let mut one = String::from("[");
+    if spaced {
+        let inside = random_blanks(source);
+        free.push_str(inside.as_str());
+    }
+    for index in 0..count {
+        if index > 0 {
+            free.push(',');
+            one.push(',');
+        }
+        let (item_free, item_one) = make_value(source, depth.saturating_sub(1), spaced, halves);
+        free.push_str(item_free.as_str());
+        one.push_str(item_one.as_str());
+    }
+    if spaced {
+        let inside = random_blanks(source);
+        free.push_str(inside.as_str());
+    }
+    free.push(']');
+    one.push(']');
+    (free, one)
+}
+
+fn make_object(
+    source: &mut chance::Chance,
+    depth: usize,
+    spaced: bool,
+    halves: bool,
+) -> (String, String) {
+    let count = source.below(4) as usize;
+    let mut free = String::from("{");
+    let mut one = String::from("{");
+    if spaced {
+        let inside = random_blanks(source);
+        free.push_str(inside.as_str());
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut written = 0usize;
+    for _ in 0..count {
+        let raw = source.text(3);
+        let (name_free, name_one) = make_text(source, raw.as_str(), halves);
+        if names.contains(&name_one) {
+            continue;
+        }
+        names.push(name_one.clone());
+        let (value_free, value_one) = make_value(source, depth.saturating_sub(1), spaced, halves);
+        if written > 0 {
+            free.push(',');
+            one.push(',');
+        }
+        written = written.saturating_add(1);
+        if spaced {
+            let before_name = random_blanks(source);
+            free.push_str(before_name.as_str());
+        }
+        free.push_str(name_free.as_str());
+        if spaced {
+            let after_name = random_blanks(source);
+            free.push_str(after_name.as_str());
+        }
+        free.push(':');
+        one.push_str(name_one.as_str());
+        one.push(':');
+        free.push_str(value_free.as_str());
+        one.push_str(value_one.as_str());
+    }
+    if spaced {
+        let inside = random_blanks(source);
+        free.push_str(inside.as_str());
+    }
+    free.push('}');
+    one.push('}');
+    (free, one)
+}
+
+fn make_body(
+    source: &mut chance::Chance,
+    depth: usize,
+    spaced: bool,
+    halves: bool,
+) -> (String, String) {
+    let kind = if depth == 0 {
+        source.below(4)
+    } else {
+        source.below(7)
+    };
+    match kind {
+        0 => ("null".to_string(), "null".to_string()),
+        1 => {
+            if source.below(2) == 0 {
+                ("true".to_string(), "true".to_string())
+            } else {
+                ("false".to_string(), "false".to_string())
+            }
+        }
+        2 => {
+            let text = make_number(source);
+            (text.clone(), text)
+        }
+        3 => {
+            let text = source.text(6);
+            make_text(source, text.as_str(), halves)
+        }
+        4 | 5 => make_list(source, depth, spaced, halves),
+        _ => make_object(source, depth, spaced, halves),
+    }
+}
+
+fn make_value(
+    source: &mut chance::Chance,
+    depth: usize,
+    spaced: bool,
+    halves: bool,
+) -> (String, String) {
+    let (body_free, body_one) = make_body(source, depth, spaced, halves);
+    if spaced {
+        let before = random_blanks(source);
+        let after = random_blanks(source);
+        let mut free = before;
+        free.push_str(body_free.as_str());
+        free.push_str(after.as_str());
+        (free, body_one)
+    } else {
+        (body_free, body_one)
+    }
+}
+
+fn values_in_many_forms() {
+    for seed in 0..3000u64 {
+        let mut source = chance::Chance::new(seed);
+        let (free, one) = make_value(&mut source, 3, true, true);
+        match json::read(free.as_str()) {
+            Ok(value) => {
+                let written = json::write(&value);
+                assert!(
+                    written == one,
+                    "seed {} free text {} wrote {} not {}",
+                    seed,
+                    free,
+                    written,
+                    one
+                );
+            }
+            Err(error) => {
+                assert!(
+                    false,
+                    "seed {} free text {} refused: {}",
+                    seed,
+                    free,
+                    error
+                );
+            }
+        }
+        match json::read(one.as_str()) {
+            Ok(value) => {
+                let written = json::write(&value);
+                assert!(
+                    written == one,
+                    "seed {} one form {} wrote {}",
+                    seed,
+                    one,
+                    written
+                );
+            }
+            Err(error) => {
+                assert!(
+                    false,
+                    "seed {} one form {} refused: {}",
+                    seed,
+                    one,
+                    error
+                );
+            }
+        }
+    }
+}
+
+fn two_name_forms(source: &mut chance::Chance, text: &str) -> (String, String) {
+    let mut first = String::new();
+    let mut second = String::new();
+    first.push('"');
+    second.push('"');
+    for character in text.chars() {
+        if source.below(2) == 0 {
+            push_free_escape(character, &mut first, source);
+            push_short_char(character, &mut second);
+        } else {
+            push_short_char(character, &mut first);
+            push_free_escape(character, &mut second, source);
+        }
+    }
+    first.push('"');
+    second.push('"');
+    (first, second)
+}
+
+fn a_name_in_two_forms() {
+    for seed in 0..3000u64 {
+        let mut source = chance::Chance::new(seed);
+        let name = source.text(4);
+        let (quoted_first, quoted_second) = two_name_forms(&mut source, name.as_str());
+        let leading_first = random_blanks(&mut source);
+        let trailing_first = random_blanks(&mut source);
+        let leading_second = random_blanks(&mut source);
+        let trailing_second = random_blanks(&mut source);
+        let mut text = String::from("{");
+        text.push_str(leading_first.as_str());
+        text.push_str(quoted_first.as_str());
+        text.push_str(trailing_first.as_str());
+        text.push_str(":1,\"bbbbbbbbb\":2,");
+        text.push_str(leading_second.as_str());
+        let second_at = text.len();
+        text.push_str(quoted_second.as_str());
+        text.push_str(trailing_second.as_str());
+        text.push_str(":3}");
+        let wanted = format!("byte {}: a name comes twice", second_at);
+        match json::read(text.as_str()) {
+            Ok(value) => {
+                let written = json::write(&value);
+                assert!(
+                    false,
+                    "seed {} text {} was taken as {}",
+                    seed,
+                    text,
+                    written
+                );
+            }
+            Err(error) => {
+                assert!(
+                    error == wanted,
+                    "seed {} text {} gave {} not {}",
+                    seed,
+                    text,
+                    error,
+                    wanted
+                );
+            }
+        }
+    }
+}
+
+fn strip_outside_blanks(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for character in text.chars() {
+        if in_string {
+            out.push(character);
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+        } else if character == '"' {
+            in_string = true;
+            out.push(character);
+        } else {
+            match character {
+                ' ' | '\t' | '\n' | '\r' => {}
+                _ => out.push(character),
+            }
+        }
+    }
+    out
+}
+
+fn is_hex_character(character: char) -> bool {
+    match character {
+        '0'..='9' | 'a'..='f' | 'A'..='F' => true,
+        _ => false,
+    }
+}
+
+fn is_hex_letter(character: char) -> bool {
+    match character {
+        'a'..='f' | 'A'..='F' => true,
+        _ => false,
+    }
+}
+
+fn normalized_tokens(text: &str) -> Option<Vec<String>> {
+    let characters: Vec<char> = text.chars().collect();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < characters.len() {
+        let character = characters.get(index).copied()?;
+        match character {
+            ' ' | '\t' | '\n' | '\r' => {
+                index = index.saturating_add(1);
+            }
+            '{' | '}' | '[' | ']' | ':' | ',' => {
+                let mut token = String::from("mark:");
+                token.push(character);
+                tokens.push(token);
+                index = index.saturating_add(1);
+            }
+            '"' => {
+                let mut token = String::from("text:\"");
+                index = index.saturating_add(1);
+                let mut closed = false;
+                while index < characters.len() {
+                    let current = characters.get(index).copied()?;
+                    if current == '"' {
+                        token.push('"');
+                        index = index.saturating_add(1);
+                        closed = true;
+                        break;
+                    }
+                    if current < '\u{20}' {
+                        return None;
+                    }
+                    if current == '\\' {
+                        let next = characters.get(index.saturating_add(1)).copied()?;
+                        if next == '/' {
+                            token.push('/');
+                            index = index.saturating_add(2);
+                        } else if next == 'u' {
+                            let first = characters.get(index.saturating_add(2)).copied()?;
+                            let second = characters.get(index.saturating_add(3)).copied()?;
+                            let third = characters.get(index.saturating_add(4)).copied()?;
+                            let fourth = characters.get(index.saturating_add(5)).copied()?;
+                            if !is_hex_character(first)
+                                || !is_hex_character(second)
+                                || !is_hex_character(third)
+                                || !is_hex_character(fourth)
+                            {
+                                return None;
+                            }
+                            token.push_str("\\u");
+                            token.push(first.to_ascii_lowercase());
+                            token.push(second.to_ascii_lowercase());
+                            token.push(third.to_ascii_lowercase());
+                            token.push(fourth.to_ascii_lowercase());
+                            index = index.saturating_add(6);
+                        } else if next == '"'
+                            || next == '\\'
+                            || next == 'b'
+                            || next == 'f'
+                            || next == 'n'
+                            || next == 'r'
+                            || next == 't'
+                        {
+                            token.push('\\');
+                            token.push(next);
+                            index = index.saturating_add(2);
+                        } else {
+                            return None;
+                        }
+                    } else {
+                        token.push(current);
+                        index = index.saturating_add(1);
+                    }
+                }
+                if !closed {
+                    return None;
+                }
+                tokens.push(token);
+            }
+            _ => {
+                let mut token = String::from("word:");
+                while index < characters.len() {
+                    let current = characters.get(index).copied()?;
+                    if current == ' '
+                        || current == '\t'
+                        || current == '\n'
+                        || current == '\r'
+                        || current == '{'
+                        || current == '}'
+                        || current == '['
+                        || current == ']'
+                        || current == ':'
+                        || current == ','
+                        || current == '"'
+                    {
+                        break;
+                    }
+                    if current == '\\' {
+                        return None;
+                    }
+                    token.push(current);
+                    index = index.saturating_add(1);
+                }
+                tokens.push(token);
+            }
+        }
+    }
+    Some(tokens)
+}
+
+fn forms_equivalent(before: &str, changed: &str) -> bool {
+    match (normalized_tokens(before), normalized_tokens(changed)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn check_mutation(seed: u64, before: &str, changed: &str, one_form: &str) {
+    let equivalent = forms_equivalent(before, changed);
+    match json::read(changed) {
+        Err(error) => {
+            assert!(
+                !equivalent,
+                "seed {} text {} refused its equivalent change {}: {}",
+                seed,
+                before,
+                changed,
+                error
+            );
+        }
+        Ok(value) => {
+            let written = json::write(&value);
+            if equivalent {
+                assert!(
+                    written == one_form,
+                    "seed {} text {} change {} should keep one form {} but wrote {}",
+                    seed,
+                    before,
+                    changed,
+                    one_form,
+                    written
+                );
+            } else {
+                assert!(
+                    written != one_form,
+                    "seed {} text {} change {} should mean something else but wrote {}",
+                    seed,
+                    before,
+                    changed,
+                    written
+                );
+            }
+            match json::read(written.as_str()) {
+                Ok(again) => {
+                    let twice = json::write(&again);
+                    assert!(
+                        twice == written,
+                        "seed {} text {} wrote {} then {}",
+                        seed,
+                        changed,
+                        written,
+                        twice
+                    );
+                }
+                Err(error) => {
+                    assert!(
+                        false,
+                        "seed {} text {} wrote {} refused: {}",
+                        seed,
+                        changed,
+                        written,
+                        error
+                    );
+                }
+            }
+            if !changed.contains('\\') {
+                let stripped = strip_outside_blanks(changed);
+                assert!(
+                    written == stripped,
+                    "seed {} text {} change {} wrote {} not {} without blanks",
+                    seed,
+                    before,
+                    changed,
+                    written,
+                    stripped
+                );
+            }
+        }
+    }
+}
+
+fn insert_character(text: &str, place: usize, inserted: char) -> String {
+    let mut out = String::new();
+    let mut index = 0usize;
+    for character in text.chars() {
+        if index == place {
+            out.push(inserted);
+        }
+        out.push(character);
+        index = index.saturating_add(1);
+    }
+    if index == place {
+        out.push(inserted);
+    }
+    out
+}
+
+fn mutated_bytes(source: &mut chance::Chance, before: &str, kind: u64) -> Option<String> {
+    let bytes = before.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let at = source.below(bytes.len() as u64) as usize;
+    let mut out: Vec<u8> = Vec::new();
+    let mut index = 0usize;
+    match kind % 4 {
+        0 => {
+            let mask = 1u8.saturating_add(source.below(255) as u8);
+            for &byte in bytes {
+                if index == at {
+                    out.push(byte ^ mask);
+                } else {
+                    out.push(byte);
+                }
+                index = index.saturating_add(1);
+            }
+        }
+        1 => {
+            for &byte in bytes {
+                out.push(byte);
+                if index == at {
+                    out.push(byte);
+                }
+                index = index.saturating_add(1);
+            }
+        }
+        2 => {
+            for &byte in bytes {
+                if index != at {
+                    out.push(byte);
+                }
+                index = index.saturating_add(1);
+            }
+        }
+        _ => {
+            for &byte in bytes {
+                if index < at {
+                    out.push(byte);
+                }
+                index = index.saturating_add(1);
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_case_change(text: &str) -> Option<String> {
+    let characters: Vec<char> = text.chars().collect();
+    let mut index = 0usize;
+    let mut in_string = false;
+    while index < characters.len() {
+        let character = characters.get(index).copied()?;
+        if !in_string {
+            if character == '"' {
+                in_string = true;
+            }
+            index = index.saturating_add(1);
+            continue;
+        }
+        if character == '"' {
+            in_string = false;
+            index = index.saturating_add(1);
+            continue;
+        }
+        if character == '\\' {
+            let next = characters.get(index.saturating_add(1)).copied()?;
+            if next == 'u' {
+                for offset in 2..6usize {
+                    let position = index.saturating_add(offset);
+                    let digit = characters.get(position).copied()?;
+                    if is_hex_letter(digit) {
+                        let flipped = if digit.is_ascii_lowercase() {
+                            digit.to_ascii_uppercase()
+                        } else {
+                            digit.to_ascii_lowercase()
+                        };
+                        let mut out = String::new();
+                        let mut at = 0usize;
+                        for current in characters.iter().copied() {
+                            if at == position {
+                                out.push(flipped);
+                            } else {
+                                out.push(current);
+                            }
+                            at = at.saturating_add(1);
+                        }
+                        return Some(out);
+                    }
+                }
+                index = index.saturating_add(6);
+            } else {
+                index = index.saturating_add(2);
+            }
+            continue;
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+fn slash_change(text: &str) -> Option<String> {
+    let characters: Vec<char> = text.chars().collect();
+    let mut index = 0usize;
+    let mut in_string = false;
+    while index < characters.len() {
+        let character = characters.get(index).copied()?;
+        if !in_string {
+            if character == '"' {
+                in_string = true;
+            }
+            index = index.saturating_add(1);
+            continue;
+        }
+        if character == '"' {
+            in_string = false;
+            index = index.saturating_add(1);
+            continue;
+        }
+        if character == '\\' {
+            let next = characters.get(index.saturating_add(1)).copied()?;
+            if next == '/' {
+                let mut out = String::new();
+                let mut at = 0usize;
+                for current in characters.iter().copied() {
+                    if at != index {
+                        out.push(current);
+                    }
+                    at = at.saturating_add(1);
+                }
+                return Some(out);
+            }
+            if next == 'u' {
+                index = index.saturating_add(6);
+            } else {
+                index = index.saturating_add(2);
+            }
+            continue;
+        }
+        if character == '/' {
+            let mut out = String::new();
+            let mut at = 0usize;
+            for current in characters.iter().copied() {
+                if at == index {
+                    out.push('\\');
+                }
+                out.push(current);
+                at = at.saturating_add(1);
+            }
+            return Some(out);
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+fn blank_change(text: &str, seed: u64) -> String {
+    let blanks: [char; 4] = [' ', '\t', '\n', '\r'];
+    let blank = blanks.get((seed % 4) as usize).copied().unwrap_or(' ');
+    let mut out = String::new();
+    out.push(blank);
+    out.push_str(text);
+    out
+}
+
+fn check_changes(source: &mut chance::Chance, seed: u64, before: &str, one_form: &str) {
+    let mutated = source.changed(before.as_bytes());
+    match String::from_utf8(mutated) {
+        Ok(changed) => check_mutation(seed, before, changed.as_str(), one_form),
+        Err(_) => {}
+    }
+    let choices: [char; 15] = [
+        ' ', '\t', '\n', '\r', ',', ':', '[', ']', '{', '}', '"', '\\', '0', 'x', '\u{001f}',
+    ];
+    let count = before.chars().count() as u64;
+    let place = source.below(count.saturating_add(1)) as usize;
+    let inserted = source.one_of(&choices).copied().unwrap_or(' ');
+    let changed = insert_character(before, place, inserted);
+    check_mutation(seed, before, changed.as_str(), one_form);
+    if let Some(changed) = mutated_bytes(source, before, seed) {
+        check_mutation(seed, before, changed.as_str(), one_form);
+    }
+    if seed % 8 == 0 {
+        if let Some(changed) = hex_case_change(before) {
+            check_mutation(seed, before, changed.as_str(), one_form);
+        }
+        if let Some(changed) = slash_change(before) {
+            check_mutation(seed, before, changed.as_str(), one_form);
+        }
+        let changed = blank_change(before, seed);
+        check_mutation(seed, before, changed.as_str(), one_form);
+    }
+}
+
+fn explicit_small_changes() {
+    let hex_before = "\"\\u000B\"";
+    let hex_one = "\"\\u000b\"";
+    let hex_changed = "\"\\u000b\"";
+    check_mutation(0, hex_before, hex_changed, hex_one);
+
+    let slash_before = "\"a\\/b\"";
+    let slash_one = "\"a/b\"";
+    let slash_changed = "\"a/b\"";
+    check_mutation(0, slash_before, slash_changed, slash_one);
+    check_mutation(1, slash_one, slash_before, slash_one);
+
+    let blank_before = "[1,2]";
+    let blank_changed = " [1,2]";
+    check_mutation(2, blank_before, blank_changed, blank_before);
+
+    let pair_before = "\"\\ud83d\\ude00\"";
+    let pair_one = "\"\u{1f600}\"";
+    let pair_changed = "\"\\ud83dxude00\"";
+    check_mutation(3, pair_before, pair_changed, pair_one);
+}
+
+fn one_small_change() {
+    explicit_small_changes();
+    for seed in 0..3000u64 {
+        let mut source = chance::Chance::new(seed);
+        let (free, one) = make_value(&mut source, 2, false, false);
+        check_changes(&mut source, seed, free.as_str(), one.as_str());
+        check_changes(&mut source, seed, one.as_str(), one.as_str());
+    }
+}
+
+fn all_digits(bytes: &[u8]) -> bool {
+    for &byte in bytes {
+        if byte < b'0' || byte > b'9' {
+            return false;
+        }
+    }
+    true
+}
+
+fn first_at(bytes: &[u8], from: usize, to: usize, wanted: u8) -> Option<usize> {
+    let mut index = from;
+    while index < to {
+        if bytes.get(index).copied() == Some(wanted) {
+            return Some(index);
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+fn is_number_text(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let start = if bytes.get(0).copied() == Some(b'-') {
+        1usize
+    } else {
+        0usize
+    };
+    let e_at = first_at(bytes, start, bytes.len(), b'e');
+    let front_end = e_at.unwrap_or(bytes.len());
+    let dot_at = first_at(bytes, start, front_end, b'.');
+    let whole_end = dot_at.unwrap_or(front_end);
+    let whole = bytes.get(start..whole_end).unwrap_or(&[]);
+    if whole.is_empty() || !all_digits(whole) {
+        return false;
+    }
+    if whole.len() > 1 && whole.get(0).copied() == Some(b'0') {
+        return false;
+    }
+    if let Some(dot) = dot_at {
+        let fraction = bytes
+            .get(dot.saturating_add(1)..front_end)
+            .unwrap_or(&[]);
+        if fraction.is_empty() || !all_digits(fraction) {
+            return false;
+        }
+    }
+    if let Some(e) = e_at {
+        let mut tail_start = e.saturating_add(1);
+        match bytes.get(tail_start).copied() {
+            Some(b'+') | Some(b'-') => {
+                tail_start = tail_start.saturating_add(1);
+            }
+            _ => {}
+        }
+        let exponent = bytes.get(tail_start..bytes.len()).unwrap_or(&[]);
+        if exponent.is_empty() || !all_digits(exponent) {
+            return false;
+        }
+    }
+    true
+}
+
+fn all_short_numbers() {
+    let alphabet: [u8; 6] = [b'0', b'1', b'-', b'+', b'.', b'e'];
+    for length in 1..=5usize {
+        let mut total = 1usize;
+        for _ in 0..length {
+            total = total.saturating_mul(6);
+        }
+        let mut first_power = 1usize;
+        for _ in 1..length {
+            first_power = first_power.saturating_mul(6);
+        }
+        for code in 0..total {
+            let mut remaining = code;
+            let mut divisor = first_power;
+            let mut text = String::new();
+            for _ in 0..length {
+                let digit = remaining / divisor;
+                remaining = remaining % divisor;
+                let character = alphabet.get(digit).copied().unwrap_or(b'0') as char;
+                text.push(character);
+                divisor /= 6;
+                if divisor == 0 {
+                    divisor = 1;
+                }
+            }
+            let expected = is_number_text(text.as_str());
+            match json::read(text.as_str()) {
+                Ok(number) => {
+                    let written = json::write(&number);
+                    assert!(expected, "text {} was taken as {}", text, written);
+                    assert!(written == text, "text {} was written as {}", text, written);
+                }
+                Err(error) => {
+                    assert!(!expected, "text {} is a number but refused: {}", text, error);
+                }
+            }
+        }
+    }
 }
