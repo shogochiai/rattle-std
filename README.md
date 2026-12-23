@@ -9,3 +9,5 @@ unit `linux` declares of Linux's calls. The repository is kept by luci.rt, which
 change. `docs/reference.md` lists the requirements and `docs/rules.md` the rules.
 
 It needs a compiler with path dumps and with imports named `linux.CALL`, a fork of Rattle.
+
+Licensed under the Apache License 2.0, see LICENSE.

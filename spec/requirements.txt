@@ -1,1 +1,41 @@
 # What the units of this repository promise, and the tests that show each promise. See docs/rules.md.
+
+[REQ_LINUX_START]
+title: Starting a process
+text: `start` forks this process: the caller gets the child's own process number and goes on, and the child runs
+  `work` and then ends with 127, unless `work` ends the child itself (as by `exit_group`). Only the calling thread
+  goes on in the child: while another thread of the test runs, a child reads `/proc/self/status` and finds
+  `Threads:\t1\n`, while the test process finds another number. The work borrows what it uses, so a list in the
+  caller stays alive after the child ends.
+tests: t_linux::a_child_ends_with_its_code, t_linux::the_work_comes_back_and_ends_with_127,
+  t_linux::only_the_calling_thread_goes_on
+
+[REQ_LINUX_EXECUTE]
+title: Replacing a program
+text: `Words::of` prepares texts for `execve`, each as its own zero-terminated text in a null-ended list of their
+  addresses, and keeps those texts alive for the addresses; it gives None if a text has a zero in it. `execute`
+  replaces the program with the first text of the words as its path and the rest as its arguments, and the names
+  as NAME=VALUE texts, so the program sees each text separately, including an empty one, even after the caller's
+  texts are gone; it doesn't look into PATH, and comes back only with an error's number (positive).
+tests: t_linux::words_keep_the_texts_and_none_for_a_zero, t_linux::a_shell_exits_with_seven,
+  t_linux::a_name_is_the_exit_code, t_linux::a_missing_path_is_enoent, t_linux::a_name_is_not_looked_up_in_path
+
+[REQ_LINUX_WAIT]
+title: Waiting for a child
+text: `wait` waits for a child's end and `look` doesn't, each giving whether it exited or was killed, its user and
+  system microseconds and its most memory in KiB, or an error's number. `Ended::of` reads Linux's status and its
+  rusage numbers: the user's and system's seconds and microseconds become microseconds, and the most memory is in
+  KiB. A status whose low seven bits are zero is an exit with the next eight bits as code, and otherwise those
+  seven bits are the signal, whatever the other bits are. In real children the times and memory come from Linux: a
+  child that computes until its own processor time is 50 ms has at least 40 ms in its two times, and a child of a
+  test that wrote to a 64 MiB list has at least 65,536 KiB while one started after the list was dropped has less.
+  Waiting or looking for a child whose end was already given answers 10 (ECHILD).
+tests: t_linux::look_says_none_while_the_child_runs, t_linux::look_gives_the_end_and_then_the_error,
+  t_linux::look_reports_a_killed_child, t_linux::a_status_is_an_end, t_linux::resources_follow_the_child
+
+[REQ_LINUX_KILL]
+title: Killing processes
+text: `kill` sends a signal to a child and `kill_group` to a leader's group, each giving 0 or an error's number.
+  A number below 2, such as -2, -1, 0 or 1, is refused with 22 without a call by kill, kill_group, wait and look:
+  for kill and kill_group they would mean the own group, every process or init, and for wait and look any child.
+tests: t_linux::a_signal_kills_a_child, t_linux::a_group_dies_together, t_linux::the_dangerous_numbers_are_refused

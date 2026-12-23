@@ -1,0 +1,424 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+
+use linux::{End, Ended, Words};
+
+fn main() {
+    a_child_ends_with_its_code();
+    the_work_comes_back_and_ends_with_127();
+    only_the_calling_thread_goes_on();
+    words_keep_the_texts_and_none_for_a_zero();
+    a_shell_exits_with_seven();
+    a_name_is_the_exit_code();
+    a_missing_path_is_enoent();
+    a_name_is_not_looked_up_in_path();
+    look_says_none_while_the_child_runs();
+    look_gives_the_end_and_then_the_error();
+    look_reports_a_killed_child();
+    a_status_is_an_end();
+    resources_follow_the_child();
+    a_signal_kills_a_child();
+    a_group_dies_together();
+    the_dangerous_numbers_are_refused();
+}
+
+fn a_child_ends_with_its_code() {
+    let (mut reader, writer) = io::pipe().unwrap();
+    let writer_fd = writer.as_raw_fd() as u32;
+    let child = linux::start(|| {
+        let id = std::process::id();
+        let mut bytes = [0u8; 4];
+        bytes[0] = (id & 255) as u8;
+        bytes[1] = ((id >> 8) & 255) as u8;
+        bytes[2] = ((id >> 16) & 255) as u8;
+        bytes[3] = ((id >> 24) & 255) as u8;
+        std::os::linux::write(writer_fd, &bytes);
+        std::os::linux::exit_group(3);
+    }).unwrap();
+    drop(writer);
+    let mut seen = Vec::new();
+    reader.read_to_end(&mut seen).unwrap();
+    assert!(seen.len() == 4);
+    let seen_id = (seen[0] as u32)
+        | ((seen[1] as u32) << 8)
+        | ((seen[2] as u32) << 16)
+        | ((seen[3] as u32) << 24);
+    assert!(child > 1);
+    assert!(seen_id == child as u32);
+    assert!(child as u32 != std::process::id());
+    let ended = linux::wait(child).unwrap();
+    assert!(ended.end == End::Exited(3));
+}
+
+fn the_work_comes_back_and_ends_with_127() {
+    let (mut reader, writer) = io::pipe().unwrap();
+    let writer_fd = writer.as_raw_fd() as u32;
+    let mut bytes = Vec::new();
+    bytes.push(7u8);
+    let child = linux::start(|| {
+        std::os::linux::write(writer_fd, &bytes);
+    }).unwrap();
+    drop(writer);
+    let mut seen = Vec::new();
+    reader.read_to_end(&mut seen).unwrap();
+    assert!(seen.len() == 1 && seen[0] == 7);
+    assert!(bytes.len() == 1 && bytes[0] == 7);
+    assert!(linux::wait(child).unwrap().end == End::Exited(127));
+}
+
+fn thread_number(status: &str) -> Option<u32> {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Threads:\t") {
+            return rest.trim().parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+fn only_the_calling_thread_goes_on() {
+    let (mut ready_reader, ready_writer) = io::pipe().unwrap();
+    let (stop_reader, stop_writer) = io::pipe().unwrap();
+    let thread = std::thread::spawn(move || {
+        let mut ready_writer = ready_writer;
+        let _ = ready_writer.write_all(&[1u8]);
+        let mut stop_reader = stop_reader;
+        let mut byte = [0u8; 1];
+        let _ = stop_reader.read(&mut byte);
+    });
+    let mut ready = [0u8; 1];
+    ready_reader.read_exact(&mut ready).unwrap();
+    let mut buffer = [0u8; 4096];
+    let child = linux::start(|| {
+        let path = b"/proc/self/status\0";
+        let fd = std::os::linux::open(path, 0, 0);
+        let count = if fd >= 0 {
+            std::os::linux::read(fd as u32, &mut buffer)
+        } else {
+            0
+        };
+        let length = if count > 0 { count as usize } else { 0 };
+        let found = buffer
+            .get(..length)
+            .unwrap_or(&[])
+            .windows(11)
+            .any(|window| window == b"Threads:\t1\n");
+        let code: u8 = if found { 0 } else { 1 };
+        std::os::linux::exit_group(code);
+    }).unwrap();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let parent_threads = thread_number(&status).unwrap();
+    assert!(parent_threads != 1);
+    drop(stop_writer);
+    thread.join().unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Exited(0));
+}
+
+fn output_of(words: &Words, names: &Words) -> Vec<u8> {
+    let (mut reader, writer) = io::pipe().unwrap();
+    let writer_fd = writer.as_raw_fd() as u32;
+    let child = linux::start(|| {
+        unsafe {
+            std::os::linux::dup2(writer_fd, 1);
+        }
+        let _ = linux::execute(words, names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    drop(writer);
+    let mut seen = Vec::new();
+    reader.read_to_end(&mut seen).unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Exited(0));
+    seen
+}
+
+fn words_keep_the_texts_and_none_for_a_zero() {
+    let words = {
+        let program = [
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "printf \"%s|\" \"$0\" \"$@\"".to_string(),
+            "one".to_string(),
+            "two".to_string(),
+            "".to_string(),
+        ];
+        Words::of(&program).unwrap()
+    };
+    let names = Words::of(&[]).unwrap();
+    let churn = vec![0u8; 65536];
+    drop(churn);
+    assert!(output_of(&words, &names) == b"one|two||".to_vec());
+
+    let words = {
+        let program = ["/bin/sh".to_string(), "-c".to_string(), "printf \"%s|\" \"$A\" \"$B\" \"$C\"".to_string()];
+        Words::of(&program).unwrap()
+    };
+    let names = {
+        let list = ["A=one".to_string(), "B=two".to_string(), "C=".to_string()];
+        Words::of(&list).unwrap()
+    };
+    let churn = vec![0u8; 65536];
+    drop(churn);
+    assert!(output_of(&words, &names) == b"one|two||".to_vec());
+
+    assert!(Words::of(&["".to_string()]).is_some());
+    assert!(Words::of(&["".to_string(), "".to_string()]).is_some());
+    assert!(Words::of(&["\0".to_string()]).is_none());
+    assert!(Words::of(&["a\0b".to_string()]).is_none());
+    assert!(Words::of(&["a".to_string(), "\0".to_string()]).is_none());
+}
+
+fn a_shell_exits_with_seven() {
+    let program = ["/bin/sh".to_string(), "-c".to_string(), "exit 7".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&[]).unwrap();
+    let child = linux::start(|| {
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Exited(7));
+}
+
+fn a_name_is_the_exit_code() {
+    let program = ["/bin/sh".to_string(), "-c".to_string(), "exit $N".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&["N=7".to_string()]).unwrap();
+    let child = linux::start(|| {
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Exited(7));
+}
+
+fn a_missing_path_is_enoent() {
+    let program = ["/no/such/path".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&[]).unwrap();
+    let child = linux::start(|| {
+        let code = linux::execute(&words, &names);
+        std::os::linux::exit_group(code as u8);
+    }).unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Exited(2));
+}
+
+fn a_name_is_not_looked_up_in_path() {
+    let program = ["sh".to_string(), "-c".to_string(), "exit 7".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&["PATH=/bin:/usr/bin".to_string()]).unwrap();
+    let child = linux::start(|| {
+        let code = linux::execute(&words, &names);
+        std::os::linux::exit_group(code as u8);
+    }).unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Exited(2));
+}
+
+fn look_says_none_while_the_child_runs() {
+    let program = ["/bin/sleep".to_string(), "1000".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&[]).unwrap();
+    let child = linux::start(|| {
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::look(child).unwrap().is_none());
+    assert!(linux::kill(child, 9) == 0);
+    assert!(linux::wait(child).unwrap().end == End::Killed(9));
+    assert!(linux::wait(child).err() == Some(10));
+    assert!(linux::look(child).err() == Some(10));
+}
+
+fn look_gives_the_end_and_then_the_error() {
+    let (mut reader, writer) = io::pipe().unwrap();
+    let writer_fd = writer.as_raw_fd() as u32;
+    let byte = [1u8];
+    let child = linux::start(|| {
+        std::os::linux::write(writer_fd, &byte);
+    }).unwrap();
+    drop(writer);
+    let mut seen = Vec::new();
+    reader.read_to_end(&mut seen).unwrap();
+    let mut state = linux::look(child).unwrap();
+    while state.is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        state = linux::look(child).unwrap();
+    }
+    let ended = state.unwrap();
+    assert!(ended.end == End::Exited(127));
+    assert!(linux::wait(child).err() == Some(10));
+    assert!(linux::look(child).err() == Some(10));
+    drop(ended);
+}
+
+fn look_reports_a_killed_child() {
+    let program = ["/bin/sleep".to_string(), "1000".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&[]).unwrap();
+    let child = linux::start(|| {
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::kill(child, 9) == 0);
+    let mut state = linux::look(child).unwrap();
+    while state.is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        state = linux::look(child).unwrap();
+    }
+    let ended = state.unwrap();
+    assert!(ended.end == End::Killed(9));
+    assert!(linux::look(child).err() == Some(10));
+}
+
+fn a_status_is_an_end() {
+    assert!(linux::end_of(3 << 8) == End::Exited(3));
+    assert!(linux::end_of((0xab << 8) | 0) == End::Exited(0xab));
+    assert!(linux::end_of((0x1ab << 8) | 0) == End::Exited(0xab));
+    assert!(linux::end_of((3 << 8) | 0x80) == End::Exited(3));
+    assert!(linux::end_of((0xab << 8) | 0x80) == End::Exited(0xab));
+    assert!(linux::end_of(9) == End::Killed(9));
+    assert!(linux::end_of((0xab << 8) | 9) == End::Killed(9));
+    assert!(linux::end_of(0x80 | 9) == End::Killed(9));
+    assert!(linux::end_of(0x7f) == End::Killed(0x7f));
+    assert!(linux::end_of(3 << 8) != End::Exited(4));
+    assert!(linux::end_of(9) != End::Killed(8));
+    assert!(linux::end_of(3 << 8) != End::Killed(3));
+    let mut ends = Vec::new();
+    ends.push(End::Exited(3));
+    ends.push(End::Killed(9));
+    drop(ends);
+}
+
+fn clock_time(times: &[u8; 16]) -> i64 {
+    let mut seconds: i64 = 0;
+    let mut nanos: i64 = 0;
+    let mut at = 0usize;
+    while at < 8 {
+        let shift = (at as i64) * 8;
+        let low = times.get(at).copied().unwrap_or(0) as i64;
+        let high = times.get(at.saturating_add(8)).copied().unwrap_or(0) as i64;
+        seconds |= low << shift;
+        nanos |= high << shift;
+        at = at.saturating_add(1);
+    }
+    seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
+}
+
+fn start_busy_child() -> i32 {
+    linux::start(|| {
+        let mut times = [0u8; 16];
+        let _ = std::os::linux::clock_gettime(2, &mut times);
+        let start = clock_time(&times);
+        let mut value: u64 = 1;
+        let mut now = start;
+        while now.saturating_sub(start) < 50_000_000 {
+            value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let answer = std::os::linux::clock_gettime(2, &mut times);
+            if answer < 0 {
+                now = start.saturating_add(50_000_000);
+            } else {
+                now = clock_time(&times);
+            }
+            if value == 0 {
+                value = 1;
+            }
+        }
+        let _ = value;
+    }).unwrap()
+}
+
+fn resources_follow_the_child() {
+    let usage = [1i64, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let ended = Ended::of(3 << 8, &usage);
+    assert!(ended.end == End::Exited(3));
+    assert!(ended.user_micros == 1_000_002);
+    assert!(ended.system_micros == 3_000_004);
+    assert!(ended.memory_kib == 5);
+    let killed = Ended::of(9, &usage);
+    assert!(killed.end == End::Killed(9));
+    assert!(killed.user_micros == 1_000_002);
+    assert!(killed.system_micros == 3_000_004);
+    assert!(killed.memory_kib == 5);
+
+    let waited = linux::wait(start_busy_child()).unwrap();
+    assert!(waited.user_micros.saturating_add(waited.system_micros) >= 40_000);
+    let looked_child = start_busy_child();
+    let mut state = linux::look(looked_child).unwrap();
+    while state.is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        state = linux::look(looked_child).unwrap();
+    }
+    let looked = state.unwrap();
+    assert!(looked.user_micros.saturating_add(looked.system_micros) >= 40_000);
+
+    let list = vec![1u8; 67_108_864];
+    assert!(list.len() == 67_108_864);
+    let big = linux::wait(linux::start(|| {}).unwrap()).unwrap();
+    assert!(big.memory_kib >= 65_536);
+    let big_looked_child = linux::start(|| {}).unwrap();
+    let mut big_state = linux::look(big_looked_child).unwrap();
+    while big_state.is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        big_state = linux::look(big_looked_child).unwrap();
+    }
+    let big_looked = big_state.unwrap();
+    assert!(big_looked.memory_kib >= 65_536);
+    drop(list);
+    let small = linux::wait(linux::start(|| {}).unwrap()).unwrap();
+    assert!(small.memory_kib < big.memory_kib);
+    assert!(small.memory_kib < 65_536);
+    let small_looked_child = linux::start(|| {}).unwrap();
+    let mut small_state = linux::look(small_looked_child).unwrap();
+    while small_state.is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        small_state = linux::look(small_looked_child).unwrap();
+    }
+    let small_looked = small_state.unwrap();
+    assert!(small_looked.memory_kib < big_looked.memory_kib);
+    assert!(small_looked.memory_kib < 65_536);
+}
+
+fn a_signal_kills_a_child() {
+    let program = ["/bin/sleep".to_string(), "1000".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&[]).unwrap();
+    let child = linux::start(|| {
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::kill(child, 9) == 0);
+    assert!(linux::wait(child).unwrap().end == End::Killed(9));
+}
+
+fn a_group_dies_together() {
+    let program = ["/bin/sh".to_string(), "-c".to_string(), "sleep 1000 & echo up; wait".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&["PATH=/bin:/usr/bin".to_string()]).unwrap();
+    let (mut reader, writer) = io::pipe().unwrap();
+    let writer_fd = writer.as_raw_fd() as u32;
+    let child = linux::start(|| {
+        std::os::linux::setsid();
+        unsafe {
+            std::os::linux::dup2(writer_fd, 1);
+        }
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    drop(writer);
+    let mut first = [0u8; 3];
+    reader.read_exact(&mut first).unwrap();
+    assert!(first == *b"up\n");
+    assert!(linux::kill_group(child, 9) == 0);
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).unwrap();
+    assert!(rest.is_empty());
+    assert!(linux::wait(child).unwrap().end == End::Killed(9));
+}
+
+fn the_dangerous_numbers_are_refused() {
+    for child in [-2i32, -1, 0, 1] {
+        assert!(linux::kill(child, 9) == 22);
+        assert!(linux::kill_group(child, 9) == 22);
+        assert!(linux::wait(child).err() == Some(22));
+        assert!(linux::look(child).err() == Some(22));
+    }
+}

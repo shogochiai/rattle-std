@@ -1,1 +1,3 @@
 # KIND NAME [DEPENDENCY...], below the units that it needs. See docs/rules.md.
+lib linux
+test t_linux linux
