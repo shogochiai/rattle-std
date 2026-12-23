@@ -46,6 +46,8 @@ fn main() {
     fence_paths_must_exist_and_contain_the_program();
     a_program_without_a_fence_reads_all_of_them();
     fence_rights_and_kernel_negotiation();
+    a_parent_is_found_behind_any_name();
+    what_a_program_leaves_behind_is_ended();
 }
 
 fn program(words: &[&str], folder: &str, names: &[&str]) -> Program {
@@ -1028,9 +1030,10 @@ fn run_descriptors_run_out_with_emfile() {
     let (reader, writer) = std::io::pipe().unwrap();
     let (mut child_reader, child_writer) = std::io::pipe().unwrap();
     let started_file = format!("{folder}/started");
+    let go_file = format!("{folder}/go");
     let marker = format!("{folder}/late");
     let command = format!(
-        "(trap '' TERM HUP INT QUIT; echo started > {started_file}; /bin/sleep 0.2; echo late > {marker}) & /bin/sleep 1000"
+        "(trap '' TERM HUP INT QUIT; echo started > {started_file}; while [ ! -f {go_file} ]; do /bin/sleep 0.05; done; echo late > {marker}) & /bin/sleep 1000"
     );
     let long_prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
     let child = process::start(&long_prog, &child_writer).unwrap();
@@ -1052,6 +1055,7 @@ fn run_descriptors_run_out_with_emfile() {
     assert!(pidfd_error.contains("pidfd_open"));
     assert!(pidfd_error.contains("24"));
     drop(files);
+    write_file(&go_file, "", 0o644);
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert!(std::fs::metadata(marker.as_str()).is_err());
     let mut bytes = Vec::new();
@@ -1192,7 +1196,7 @@ fn threads_start_programs_at_once() {
     let second = std::thread::spawn(move || {
         second_b1.wait();
         let quick_command = format!(
-            "while [ ! -f {second_pid_file} ]; do /bin/sleep 0.01; done; read p < {second_pid_file}; if kill -0 \"$p\" 2>/dev/null; then echo ok; else echo gone; fi; /bin/ls /proc/$$/fd | /bin/cat > {second_fd_file}"
+            "while [ ! -f {second_pid_file} ]; do /bin/sleep 0.01; done; read p < {second_pid_file}; if kill -0 \"$p\" 2>/dev/null; then echo ok; else echo gone; fi; (/bin/ls /proc/$$/fd > {second_fd_file}); exit 0"
         );
         let quick_prog = program(
             &["/bin/sh", "-c", quick_command.as_str()],
@@ -1444,6 +1448,70 @@ fn fence_paths_must_exist_and_contain_the_program() {
     assert!(first_empty.is_empty());
     assert!(first_error.contains("first-missing"));
 
+    let (pipe_reader, pipe_writer) = std::io::pipe().unwrap();
+    let pipe_path = format!("/proc/self/fd/{}", pipe_reader.as_raw_fd());
+    let pipe_command = format!("echo ran > {marker}");
+    let mut pipe_first_reads = vec![pipe_path.clone()];
+    pipe_first_reads.extend(shell_reads());
+    pipe_first_reads.push(inside.clone());
+    let mut pipe_first_prog = program(&["/bin/sh", "-c", pipe_command.as_str()], &folder, &["PATH=/bin:/usr/bin"]);
+    pipe_first_prog.fence = Some(process::Fence { reads: pipe_first_reads, changes: vec![inside.clone()] });
+    let (mut pipe_first_reader, pipe_first_writer) = std::io::pipe().unwrap();
+    let pipe_first_error = process::start(&pipe_first_prog, &pipe_first_writer).err().unwrap();
+    drop(pipe_first_writer);
+    let mut pipe_first_empty = Vec::new();
+    pipe_first_reader.read_to_end(&mut pipe_first_empty).unwrap();
+    assert!(pipe_first_empty.is_empty());
+    assert!(pipe_first_error.contains(pipe_path.as_str()));
+    assert!(pipe_first_error.contains("77"));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    let mut pipe_later_reads = shell_reads();
+    pipe_later_reads.push(inside.clone());
+    pipe_later_reads.push(pipe_path.clone());
+    let mut pipe_later_prog = program(&["/bin/sh", "-c", pipe_command.as_str()], &folder, &["PATH=/bin:/usr/bin"]);
+    pipe_later_prog.fence = Some(process::Fence { reads: pipe_later_reads, changes: vec![inside.clone()] });
+    let (mut pipe_later_reader, pipe_later_writer) = std::io::pipe().unwrap();
+    let pipe_later_error = process::start(&pipe_later_prog, &pipe_later_writer).err().unwrap();
+    drop(pipe_later_writer);
+    let mut pipe_later_empty = Vec::new();
+    pipe_later_reader.read_to_end(&mut pipe_later_empty).unwrap();
+    assert!(pipe_later_empty.is_empty());
+    assert!(pipe_later_error.contains(pipe_path.as_str()));
+    assert!(pipe_later_error.contains("77"));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    let mut pipe_first_changes = vec![pipe_path.clone(), inside.clone()];
+    if std::fs::metadata("/dev/null").is_ok() {
+        pipe_first_changes.push("/dev/null".to_string());
+    }
+    let mut pipe_first_change_prog = program(&["/bin/sh", "-c", pipe_command.as_str()], &folder, &["PATH=/bin:/usr/bin"]);
+    pipe_first_change_prog.fence = Some(process::Fence { reads: shell_reads(), changes: pipe_first_changes });
+    let (mut pipe_change_reader, pipe_change_writer) = std::io::pipe().unwrap();
+    let pipe_change_error = process::start(&pipe_first_change_prog, &pipe_change_writer).err().unwrap();
+    drop(pipe_change_writer);
+    let mut pipe_change_empty = Vec::new();
+    pipe_change_reader.read_to_end(&mut pipe_change_empty).unwrap();
+    assert!(pipe_change_empty.is_empty());
+    assert!(pipe_change_error.contains(pipe_path.as_str()));
+    assert!(pipe_change_error.contains("77"));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    let mut pipe_later_changes = vec![inside.clone(), pipe_path.clone()];
+    if std::fs::metadata("/dev/null").is_ok() {
+        pipe_later_changes.push("/dev/null".to_string());
+    }
+    let mut pipe_later_change_prog = program(&["/bin/sh", "-c", pipe_command.as_str()], &folder, &["PATH=/bin:/usr/bin"]);
+    pipe_later_change_prog.fence = Some(process::Fence { reads: shell_reads(), changes: pipe_later_changes });
+    let (mut later_change_reader, later_change_writer) = std::io::pipe().unwrap();
+    let later_change_error = process::start(&pipe_later_change_prog, &later_change_writer).err().unwrap();
+    drop(later_change_writer);
+    let mut later_change_empty = Vec::new();
+    later_change_reader.read_to_end(&mut later_change_empty).unwrap();
+    assert!(later_change_empty.is_empty());
+    assert!(later_change_error.contains(pipe_path.as_str()));
+    assert!(later_change_error.contains("77"));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    drop(pipe_reader);
+    drop(pipe_writer);
+
     let noexec = format!("{inside}/noexec");
     write_file(&noexec, "#!/bin/sh\necho no\n", 0o644);
     let noexec_prog = fenced_program(
@@ -1576,4 +1644,62 @@ fn fence_rights_and_kernel_negotiation() {
     }).err().unwrap();
     assert!(first_refused.contains("5"));
     assert!(calls.load(std::sync::atomic::Ordering::Relaxed) == 1);
+}
+
+fn a_parent_is_found_behind_any_name() {
+    assert!(process::parent_in(b"12 (sh) S 34 12 12 0 -1") == Some(34));
+    assert!(process::parent_in(b"12 (a) R 1 (\xff) S 34 12 12 0 -1") == Some(34));
+    assert!([&b"12 (sh) S"[..], b"12 (sh) S x", b""].iter().all(|stat| process::parent_in(stat).is_none()));
+}
+
+fn what_a_program_leaves_behind_is_ended() {
+    let folder = temp_folder("children");
+    let unrelated_file = format!("{folder}/unrelated");
+    let unrelated_command = format!("/bin/sleep 1000 > /dev/null 2>&1 & echo $! > {unrelated_file}");
+    let unrelated_shell = program(&["/bin/sh", "-c", unrelated_command.as_str()], &folder, &["PATH=/usr/bin:/bin"]);
+    let (unrelated_reader, unrelated_writer) = std::io::pipe().unwrap();
+    let unrelated_child = process::start(&unrelated_shell, &unrelated_writer).unwrap();
+    drop(unrelated_writer);
+    assert!(linux::wait(unrelated_child).unwrap().end == End::Exited(0));
+    drop(unrelated_reader);
+    let unrelated_text = std::fs::read_to_string(unrelated_file.as_str()).unwrap();
+    let unrelated = unrelated_text.trim().parse::<i32>().unwrap();
+    let unrelated_path = format!("/proc/{unrelated}");
+    // With no child of its own, end_children leaves another process alone.
+    assert!(std::fs::metadata(unrelated_path.as_str()).is_ok());
+    process::end_children();
+    assert!(std::fs::metadata(unrelated_path.as_str()).is_ok());
+    assert!(linux::kill(unrelated, 9) == 0);
+    assert!(linux::adopt_orphans() == 0);
+    let pid_file = format!("{folder}/pids");
+    let go_file = format!("{folder}/go");
+    let command = format!(
+        "setsid /bin/sh -c '/bin/sleep 1000 > /dev/null 2>&1 & echo $$ $! > {pid_file}; exec > /dev/null; wait' & while [ ! -f {go_file} ]; do /bin/sleep 0.02; done; exit 0"
+    );
+    let shell = program(&["/bin/sh", "-c", command.as_str()], &folder, &["PATH=/usr/bin:/bin"]);
+    let (shell_reader, shell_writer) = std::io::pipe().unwrap();
+    let child = process::start(&shell, &shell_writer).unwrap();
+    drop(shell_writer);
+    let mut waited = 0;
+    while std::fs::metadata(pid_file.as_str()).is_err() && waited < 200 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited += 1;
+    }
+    assert!(std::fs::metadata(pid_file.as_str()).is_ok());
+    let text = std::fs::read_to_string(pid_file.as_str()).unwrap();
+    let numbers: Vec<i32> = text.split_whitespace().map(|number| number.parse().unwrap()).collect();
+    let paths: Vec<String> = numbers.iter().map(|number| format!("/proc/{number}")).collect();
+    let lives = |path: &String| std::fs::metadata(path).is_ok();
+    assert!(numbers.len() == 2 && paths.iter().all(lives));
+    // The session process already exists when this process asks for its orphans.
+    assert!(linux::adopt_orphans() == 0);
+    write_file(&go_file, "", 0o644);
+    assert!(linux::wait(child).unwrap().end == End::Exited(0));
+    drop(shell_reader);
+    let session = numbers.first().copied().unwrap();
+    let stat = std::fs::read(format!("/proc/{session}/stat")).unwrap();
+    assert!(process::parent_in(&stat) == Some(std::process::id() as i32));
+    process::end_children();
+    assert!(!paths.iter().any(lives));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
 }

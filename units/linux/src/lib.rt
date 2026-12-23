@@ -20,6 +20,10 @@ mod raw {
         pub safe fn prctl(option: u32, value: usize) -> isize
             requires { option ≡ 1 };
 
+        #[link_name = "linux.prctl"]
+        pub safe fn adopt(option: u32, value: usize) -> isize
+            requires { (option ≡ 36) × (value ≡ 1) };
+
         #[link_name = "linux.rt_sigaction"]
         pub safe fn sigaction(signal: u32, action: &[u64; 4], before: Option<&mut [u64; 4]>, size: usize) -> isize
             requires { (action.now ≡ [ 0, 0, 0, 0 ]) × (size ≡ 8) };
@@ -198,6 +202,13 @@ pub fn kill_group(leader: i32, signal: u32) -> i32 {
 /// Asks that this process gets `signal` when the thread that started it ends, giving 0 or an error's number.
 pub fn die_with_parent(signal: u32) -> i32 {
     0i32.saturating_sub(raw::prctl(1, signal as usize) as i32)
+}
+
+/// Makes this process the parent of its orphans, giving 0 or an error's number: if a process that it has started, or one
+/// that those have started, ends before its own children, these become this process's children. It holds until the
+/// process ends, and what the process starts doesn't inherit it.
+pub fn adopt_orphans() -> i32 {
+    0i32.saturating_sub(raw::adopt(36, 1) as i32)
 }
 
 /// Makes `signal` do again what it does by default, giving 0 or an error's number.

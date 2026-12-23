@@ -644,3 +644,37 @@ fn run_child(
     std::os::linux::write(report, &bytes);
     std::os::linux::exit_group(127);
 }
+
+/// Ends all children of this process with the signal 9 and waits for them, again and again until it has none that it can
+/// end. After `linux::adopt_orphans` that is all that this process has started and all that those have started, also what
+/// has a session or a group of its own: what a child leaves behind is a child of this process, and ends in the next round.
+/// Not for a process in which another thread waits for a child of its own.
+pub fn end_children() {
+    std::iter::repeat_with(end_each_child).take_while(|count| *count > 0).for_each(drop);
+}
+
+/// Ends the children that this process has now, and says how many it reached.
+fn end_each_child() -> usize {
+    children().into_iter().filter(|child| linux::kill(*child, 9) == 0).map(linux::wait).count()
+}
+
+/// The numbers of this process's children.
+fn children() -> Vec<i32> {
+    let own = std::os::linux::getpid() as i32;
+    let all = std::fs::read_dir("/proc").map(|all| {
+        let names = all.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().to_string());
+        names.filter(|name| parent_of(name) == Some(own)).filter_map(|name| name.parse().ok()).collect()
+    });
+    all.unwrap_or(Vec::new())
+}
+
+fn parent_of(name: &str) -> Option<i32> {
+    std::fs::read(format!("/proc/{name}/stat")).ok().and_then(|stat| parent_in(&stat))
+}
+
+/// The number of a process's parent, from what /proc/NUMBER/stat says of it: NUMBER (NAME) STATE PARENT, and more. The
+/// name can have anything in it, also a parenthesis, and bytes that aren't UTF-8.
+pub fn parent_in(stat: &[u8]) -> Option<i32> {
+    let text = String::from_utf8_lossy(stat);
+    text.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)).and_then(|word| word.parse().ok())
+}

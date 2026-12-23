@@ -257,7 +257,10 @@ text: Each path of a fence must be there and is relative to `folder`: `inside` r
   in `changes` runs and prints `exact`, while a
   script in neither list is refused with `13` and `EACCES`, names the script path, is not started
   (the marker is absent), and leaves the output empty; a listed script without execute bits fails
-  in `execute` with `13`, names its path, and leaves the output empty.
+  in `execute` with `13`, names its path, and leaves the output empty. A listed path can be one that
+  Landlock takes no rule for: `/proc/self/fd/NUMBER` of an open pipe is opened with `O_PATH`, and
+  Landlock answers 77 (EBADFD) for it, whether it is the first path of a list or behind another;
+  the error names the path and 77, the output is empty, and the program does not start.
 tests: t_process::fence_paths_must_exist_and_contain_the_program
 
 [REQ_FENCE_KERNEL]
@@ -272,3 +275,15 @@ text: `path_rights` gives the rights of a path among those asked for: for a path
   error naming its number, both when it is the first answer and after 22. Thus a missing or refusing
   Landlock is an error, not a silently absent fence.
 tests: t_process::fence_rights_and_kernel_negotiation
+
+[REQ_PROCESS_END_CHILDREN]
+title: A process can end all that it has started
+text: After `linux::adopt_orphans` a process that a program leaves running is a child of this one, also if it has a
+  session of its own. `end_children` ends it, and what it has started itself. Without a child it does nothing.
+tests: t_process::what_a_program_leaves_behind_is_ended
+
+[REQ_PROCESS_PARENT]
+title: Whose child a process is
+text: `parent_in` finds the number of a process's parent in what /proc/NUMBER/stat says. The program's name stands before
+  it, and may have parentheses and bytes that aren't UTF-8. A text without a parent gives none.
+tests: t_process::a_parent_is_found_behind_any_name

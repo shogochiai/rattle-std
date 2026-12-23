@@ -159,7 +159,7 @@ Tests: t_process::a_fenced_program_changes_only_under_changes
 
 Paths of a fence
 
-Each path of a fence must be there and is relative to `folder`: `inside` reads `inside/data` as `relative` and `out` writes `out/file` as `ok`, while a missing path in `reads` or in `changes`, `no-such-read` or `no-such-change`, is an error naming that path, leaves the output empty, and the program does not start (the marker is absent); a missing first path of `reads` is also an error naming `first-missing` and leaves the output empty. A program's own file must be at or below a path of either list: a script in `reads` runs and prints `reads-script`, a script named as a file in `changes` runs and prints `exact`, while a script in neither list is refused with `13` and `EACCES`, names the script path, is not started (the marker is absent), and leaves the output empty; a listed script without execute bits fails in `execute` with `13`, names its path, and leaves the output empty.
+Each path of a fence must be there and is relative to `folder`: `inside` reads `inside/data` as `relative` and `out` writes `out/file` as `ok`, while a missing path in `reads` or in `changes`, `no-such-read` or `no-such-change`, is an error naming that path, leaves the output empty, and the program does not start (the marker is absent); a missing first path of `reads` is also an error naming `first-missing` and leaves the output empty. A program's own file must be at or below a path of either list: a script in `reads` runs and prints `reads-script`, a script named as a file in `changes` runs and prints `exact`, while a script in neither list is refused with `13` and `EACCES`, names the script path, is not started (the marker is absent), and leaves the output empty; a listed script without execute bits fails in `execute` with `13`, names its path, and leaves the output empty. A listed path can be one that Landlock takes no rule for: `/proc/self/fd/NUMBER` of an open pipe is opened with `O_PATH`, and Landlock answers 77 (EBADFD) for it, whether it is the first path of a list or behind another; the error names the path and 77, the output is empty, and the program does not start.
 
 Tests: t_process::fence_paths_must_exist_and_contain_the_program
 
@@ -171,12 +171,26 @@ Rights and Landlock's answers
 
 Tests: t_process::fence_rights_and_kernel_negotiation
 
-## Exclusions (7)
+### REQ_PROCESS_END_CHILDREN
+
+A process can end all that it has started
+
+After `linux::adopt_orphans` a process that a program leaves running is a child of this one, also if it has a session of its own. `end_children` ends it, and what it has started itself. Without a child it does nothing.
+
+Tests: t_process::what_a_program_leaves_behind_is_ended
+
+### REQ_PROCESS_PARENT
+
+Whose child a process is
+
+`parent_in` finds the number of a process's parent in what /proc/NUMBER/stat says. The program's name stands before it, and may have parentheses and bytes that aren't UTF-8. A text without a parent gives none.
+
+Tests: t_process::a_parent_is_found_behind_any_name
+
+## Exclusions (5)
 
 - `process::start entry [0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:1] return`: fork fails only when Linux has no room for one more process, which no input brings about.
 - `process::start entry [0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:1,9:1] return`: fork fails only when Linux has no room for one more process, which no input brings about.
-- `process::add_paths entry [0:0,1:0,2:0,3:0] return`: landlock_add_rule_path_beneath refuses only on a kernel or path this box's kernel accepts, which no input brings about.
 - `process::add_paths entry [0:0,1:0,2:1] return`: fstat on a descriptor just opened with O_PATH cannot fail, which no input brings about.
-- `process::add_paths loop.0 [0:0,1:0,2:0,3:0] return`: landlock_add_rule_path_beneath refuses only on a kernel or path this box's kernel accepts, which no input brings about.
 - `process::add_paths loop.0 [0:0,1:0,2:1] return`: fstat on a descriptor just opened with O_PATH cannot fail, which no input brings about.
 - `process::prepare_fence entry [0:1] return`: landlock_create_ruleset refuses only on a kernel without Landlock, before 6.2, or with a refused step, which this box's kernel does not bring about; create_ruleset is tested with stand-in answers.
