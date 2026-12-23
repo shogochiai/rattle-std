@@ -6,7 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 
 use linux::End;
-use process::Program;
+use process::{End as ProcessEnd, Ended as ProcessEnded, Limits, Program};
 
 fn main() {
     own_names_are_the_utf8_ones();
@@ -20,7 +20,26 @@ fn main() {
     a_program_that_ends_with_127_is_started();
     a_failed_start_names_what_failed();
     descriptors_run_out_with_emfile();
+    run_descriptors_run_out_with_emfile();
+    runs_exit_and_are_gone();
+    runs_killed_end_with_signal();
+    time_up_ends_a_program();
+    unwanted_ends_a_program();
+    closed_output_waits_for_the_end();
+    an_end_seen_counts_before_the_time();
+    output_beyond_the_limit_is_cut();
+    a_full_megabyte_pipe_is_read();
+    output_right_before_the_end_is_kept();
+    left_behind_group_is_killed_and_not_waited();
+    a_background_writer_a_second_later_does_not_write();
+    a_setsid_child_goes_on();
+    processor_and_memory_counts_are_reported();
+    ended_values_are_dropped();
+    draining_reads_without_waiting_and_stops_when_empty();
     decision_functions();
+    output_decisions();
+    limit_decisions();
+    count_decisions();
     threads_start_programs_at_once();
 }
 
@@ -364,6 +383,7 @@ fn a_program_that_ends_with_127_is_started() {
     let (mut reader, writer) = std::io::pipe().unwrap();
     let prog = program(&["/bin/sh", "-c", "exit 127"], &folder, &[]);
     let child = process::start(&prog, &writer).unwrap();
+    assert!(child > 1);
     drop(writer);
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).unwrap();
@@ -379,38 +399,59 @@ fn a_failed_start_names_what_failed() {
     let (mut reader, writer) = std::io::pipe().unwrap();
     let prog = program(&[plain.as_str()], &folder, &[]);
     let error = process::start(&prog, &writer).unwrap_err();
-    assert!(error.contains("execute"));
+    assert!(error.starts_with("execute failed"));
+    assert!(!error.contains("close_range_cloexec"));
     assert!(error.contains("8"));
     assert!(error.contains(plain.as_str()));
     drop(writer);
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).unwrap();
     assert!(bytes.is_empty());
+    let run_error = process::run(
+        &prog,
+        &process::Limits { millis: 5000, bytes: 100 },
+        || true,
+    ).err().unwrap();
+    assert!(run_error == error);
 
     let no_exec = format!("{folder}/noexec");
     write_file(&no_exec, "#!/bin/sh\necho no\n", 0o644);
     let (mut reader, writer) = std::io::pipe().unwrap();
     let prog = program(&[no_exec.as_str()], &folder, &[]);
     let error = process::start(&prog, &writer).unwrap_err();
-    assert!(error.contains("execute"));
+    assert!(error.starts_with("execute failed"));
+    assert!(!error.contains("close_range_cloexec"));
     assert!(error.contains("13"));
     assert!(error.contains(no_exec.as_str()));
     drop(writer);
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).unwrap();
     assert!(bytes.is_empty());
+    let run_error = process::run(
+        &prog,
+        &process::Limits { millis: 5000, bytes: 100 },
+        || true,
+    ).err().unwrap();
+    assert!(run_error == error);
 
     let missing = format!("{folder}/missing");
     let (mut reader, writer) = std::io::pipe().unwrap();
     let prog = program(&[missing.as_str()], &folder, &[]);
     let error = process::start(&prog, &writer).unwrap_err();
-    assert!(error.contains("execute"));
+    assert!(error.starts_with("execute failed"));
+    assert!(!error.contains("close_range_cloexec"));
     assert!(error.contains("2"));
     assert!(error.contains(missing.as_str()));
     drop(writer);
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).unwrap();
     assert!(bytes.is_empty());
+    let run_error = process::run(
+        &prog,
+        &process::Limits { millis: 5000, bytes: 100 },
+        || true,
+    ).err().unwrap();
+    assert!(run_error == error);
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
 
@@ -475,12 +516,571 @@ fn decision_functions() {
     assert!(process::step_name(6) == "dup2");
     assert!(process::step_name(7) == "dup2");
     assert!(process::step_name(8) == "dup2");
-    assert!(process::step_name(9) == "execute");
-    assert!(process::step_name(10) == "unknown");
+    assert!(process::step_name(9) == "close_range_cloexec");
+    assert!(process::step_name(10) == "execute");
+    assert!(process::step_name(11) == "unknown");
+    assert!(process::step_name(99) == "unknown");
+
+}
+
+fn output_decisions() {
+    assert!(process::kept_count(10, 0, 4) == 4);
+    assert!(process::kept_count(10, 0, 15) == 10);
+    assert!(process::kept_count(10, 4, 15) == 6);
+    assert!(process::kept_count(10, 4, 6) == 6);
+    assert!(process::kept_count(10, 10, 1) == 0);
+    assert!(process::kept_count(0, 0, 1) == 0);
+    assert!(process::read_count(-9) == 0);
+    assert!(process::read_count(0) == 0);
+    assert!(process::read_count(7) == 7);
+}
+
+fn limit_decisions() {
+    assert!(process::next_wait(1000, 0) == 50);
+    assert!(process::next_wait(30, 0) == 30);
+    assert!(process::next_wait(1000, 980) == 20);
+    assert!(process::next_wait(1000, 2000) == 0);
+    assert!(process::next_wait(50, 0) == 50);
+    assert!(process::next_wait(0, 0) == 0);
+    assert!(process::stop_of(true, 999, 1, false) == Some(None));
+    assert!(process::stop_of(false, 5, 5, false) == Some(Some(ProcessEnd::TimeUp)));
+    assert!(process::stop_of(false, 0, 0, true) == Some(Some(ProcessEnd::TimeUp)));
+    assert!(process::stop_of(false, 4, 5, false) == Some(Some(ProcessEnd::Unwanted)));
+    assert!(process::stop_of(false, 4, 5, true) == None);
+}
+
+fn count_decisions() {
+    assert!(process::processor_millis(2_500_000, 1_200_000) == 3700);
+    assert!(process::processor_millis(u64::MAX, 1) == u64::MAX / 1000);
+
+    let exited = process::ended_from(
+        None,
+        Ok(linux::Ended {
+            end: End::Exited(3),
+            user_micros: 2_500_000,
+            system_micros: 1_200_000,
+            memory_kib: 4096,
+        }),
+        b"hi".to_vec(),
+        true,
+        77,
+    ).unwrap();
+    assert!(exited.end == ProcessEnd::Exited(3));
+    assert!(exited.output == b"hi".to_vec());
+    assert!(exited.is_cut);
+    assert!(exited.millis == 77);
+    assert!(exited.processor_millis == 3700);
+    assert!(exited.memory_kib == 4096);
+    let killed = process::ended_from(
+        None,
+        Ok(linux::Ended {
+            end: End::Killed(15),
+            user_micros: 0,
+            system_micros: 500,
+            memory_kib: 12,
+        }),
+        Vec::new(),
+        false,
+        3,
+    ).unwrap();
+    assert!(killed.end == ProcessEnd::Killed(15));
+    assert!(killed.output.is_empty());
+    assert!(!killed.is_cut);
+    assert!(killed.millis == 3);
+    assert!(killed.processor_millis == 0);
+    assert!(killed.memory_kib == 12);
+    let chosen_exited = process::ended_from(
+        Some(ProcessEnd::Exited(1)),
+        Ok(linux::Ended {
+            end: End::Killed(15),
+            user_micros: 0,
+            system_micros: 0,
+            memory_kib: 1,
+        }),
+        Vec::new(),
+        false,
+        1,
+    ).unwrap();
+    assert!(chosen_exited.end == ProcessEnd::Exited(1));
+    let chosen_killed = process::ended_from(
+        Some(ProcessEnd::Killed(2)),
+        Ok(linux::Ended {
+            end: End::Exited(0),
+            user_micros: 0,
+            system_micros: 0,
+            memory_kib: 1,
+        }),
+        Vec::new(),
+        false,
+        1,
+    ).unwrap();
+    assert!(chosen_killed.end == ProcessEnd::Killed(2));
+    let timed = process::ended_from(
+        Some(ProcessEnd::TimeUp),
+        Ok(linux::Ended {
+            end: End::Killed(9),
+            user_micros: 9_000,
+            system_micros: 0,
+            memory_kib: 34,
+        }),
+        Vec::new(),
+        false,
+        38,
+    ).unwrap();
+    assert!(timed.end == ProcessEnd::TimeUp);
+    assert!(timed.processor_millis == 9);
+    assert!(timed.memory_kib == 34);
+    let unwanted = process::ended_from(
+        Some(ProcessEnd::Unwanted),
+        Ok(linux::Ended {
+            end: End::Exited(0),
+            user_micros: 0,
+            system_micros: 0,
+            memory_kib: 56,
+        }),
+        Vec::new(),
+        false,
+        5,
+    ).unwrap();
+    assert!(unwanted.end == ProcessEnd::Unwanted);
+    assert!(unwanted.processor_millis == 0);
+    assert!(unwanted.memory_kib == 56);
+    let failed = process::ended_from(None, Err(10), Vec::new(), false, 0).err().unwrap();
+    assert!(failed.contains("wait"));
+    assert!(failed.contains("10"));
+
+    assert!(ProcessEnd::Exited(1) != ProcessEnd::Exited(2));
+    assert!(ProcessEnd::Exited(1) != ProcessEnd::Killed(1));
+    assert!(ProcessEnd::Exited(1) != ProcessEnd::TimeUp);
+    assert!(ProcessEnd::Exited(1) != ProcessEnd::Unwanted);
+    assert!(ProcessEnd::Killed(1) != ProcessEnd::Exited(1));
+    assert!(ProcessEnd::Killed(1) != ProcessEnd::Killed(2));
+    assert!(ProcessEnd::Killed(1) != ProcessEnd::TimeUp);
+    assert!(ProcessEnd::Killed(1) != ProcessEnd::Unwanted);
+    assert!(ProcessEnd::TimeUp != ProcessEnd::Exited(1));
+    assert!(ProcessEnd::TimeUp != ProcessEnd::Killed(1));
+    assert!(ProcessEnd::TimeUp != ProcessEnd::Unwanted);
+    assert!(ProcessEnd::Unwanted != ProcessEnd::Exited(1));
+    assert!(ProcessEnd::Unwanted != ProcessEnd::Killed(1));
+    assert!(ProcessEnd::Unwanted != ProcessEnd::TimeUp);
+}
+
+fn runs_exit_and_are_gone() {
+    let folder = temp_folder("runexit");
+    let prog = program(&["/bin/sh", "-c", "echo $$; exit 7"], &folder, &[]);
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(7));
+    assert!(!ended.is_cut);
+    assert!(ended.millis < 5000);
+    let text = String::from_utf8(ended.output).unwrap();
+    assert!(text.ends_with('\n'));
+    let pid = text.trim().parse::<i32>().unwrap();
+    assert!(pid > 1);
+    assert!(linux::look(pid).err() == Some(10));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn runs_killed_end_with_signal() {
+    let folder = temp_folder("runkilled");
+    let pid_file = format!("{folder}/pid");
+    let command = format!("echo $$ > {pid_file}; kill -TERM $$");
+    let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Killed(15));
+    assert!(ended.output.is_empty());
+    assert!(!ended.is_cut);
+    assert!(ended.millis < 5000);
+    let text = std::fs::read_to_string(pid_file.as_str()).unwrap();
+    let pid = text.trim().parse::<i32>().unwrap();
+    assert!(pid > 1);
+    assert!(linux::look(pid).err() == Some(10));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn time_up_ends_a_program() {
+    let folder = temp_folder("runtimeup");
+    let pid_file = format!("{folder}/pid");
+    let started_file = format!("{folder}/started");
+    let marker = format!("{folder}/late");
+    let survivor = format!("{folder}/survivor");
+    let ignore = "trap '' HUP INT QUIT ILL TRAP ABRT BUS FPE USR1 SEGV USR2 PIPE ALRM TERM";
+    let command = format!(
+        "echo $$ > {pid_file}; ({ignore}; echo started > {started_file}; /bin/sleep 1; echo late > {marker}) & {ignore}; /bin/sleep 0.5; echo alive > {survivor}; exit 0"
+    );
+    let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
+    let ended = process::run(&prog, &Limits { millis: 150, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::TimeUp);
+    assert!(ended.output.is_empty());
+    assert!(!ended.is_cut);
+    assert!(ended.millis >= 100);
+    assert!(ended.millis < 2000);
+    assert!(std::fs::metadata(started_file.as_str()).is_ok());
+    let text = std::fs::read_to_string(pid_file.as_str()).unwrap();
+    let pid = text.trim().parse::<i32>().unwrap();
+    assert!(pid > 1);
+    assert!(linux::look(pid).err() == Some(10));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    assert!(std::fs::metadata(survivor.as_str()).is_err());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn unwanted_ends_a_program() {
+    let folder = temp_folder("rununwanted");
+    let pid_file = format!("{folder}/pid");
+    let started_file = format!("{folder}/started");
+    let marker = format!("{folder}/late");
+    let survivor = format!("{folder}/survivor");
+    let ignore = "trap '' HUP INT QUIT ILL TRAP ABRT BUS FPE USR1 SEGV USR2 PIPE ALRM TERM";
+    let command = format!(
+        "echo $$ > {pid_file}; ({ignore}; echo started > {started_file}; /bin/sleep 1; echo late > {marker}) & {ignore}; /bin/sleep 0.5; echo alive > {survivor}; exit 0"
+    );
+    let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked = asks.clone();
+    let false_at = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+    let stopped_at = false_at.clone();
+    let ready = started_file.clone();
+    let beginning = std::time::Instant::now();
+    let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
+    let ended = process::run(
+        &prog,
+        &Limits { millis: 5000, bytes: 100 },
+        move || {
+            let _ = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if std::fs::metadata(ready.as_str()).is_err() {
+                return true;
+            }
+            stopped_at.store(
+                beginning.elapsed().as_millis() as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            false
+        },
+    ).unwrap();
+    let stop_millis = false_at.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(stop_millis < 1000);
+    assert!(ended.end == ProcessEnd::Unwanted);
+    assert!(ended.output.is_empty());
+    assert!(!ended.is_cut);
+    assert!(ended.millis < 1000);
+    assert!(ended.millis < (stop_millis as u64) + 250);
+    assert!(asks.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+    assert!(std::fs::metadata(started_file.as_str()).is_ok());
+    let text = std::fs::read_to_string(pid_file.as_str()).unwrap();
+    let pid = text.trim().parse::<i32>().unwrap();
+    assert!(pid > 1);
+    assert!(linux::look(pid).err() == Some(10));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    assert!(std::fs::metadata(survivor.as_str()).is_err());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn closed_output_waits_for_the_end() {
+    let folder = temp_folder("runclosed");
+    let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let last_ask = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked = asks.clone();
+    let last = last_ask.clone();
+    let beginning = std::time::Instant::now();
+    let prog = program(
+        &["/bin/sh", "-c", "exec 1>&- 2>&-; /bin/sleep 1"],
+        &folder,
+        &[],
+    );
+    let ended = process::run(
+        &prog,
+        &Limits { millis: 5000, bytes: 100 },
+        move || {
+            let _ = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            last.store(
+                beginning.elapsed().as_millis() as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            true
+        },
+    ).unwrap();
+    let count = asks.load(std::sync::atomic::Ordering::Relaxed);
+    let last_time = last_ask.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.millis >= 900);
+    assert!(count >= 19);
+    assert!(count < 100);
+    assert!(last_time >= 800);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn an_end_seen_counts_before_the_time() {
+    let folder = temp_folder("runendfirst");
+    let (reader, writer) = std::io::pipe().unwrap();
+    let prog = program(&["/bin/sh", "-c", "exit 5"], &folder, &[]);
+    let child = process::start(&prog, &writer).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let ended = process::run_started(
+        child,
+        reader,
+        writer,
+        &Limits { millis: 0, bytes: 100 },
+        || true,
+    ).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(5));
+    assert!(ended.output.is_empty());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn output_beyond_the_limit_is_cut() {
+    let folder = temp_folder("runcut");
+    let over = program(&["/bin/sh", "-c", "printf abcdefghij"], &folder, &[]);
+    let cut = process::run(&over, &Limits { millis: 5000, bytes: 4 }, || true).unwrap();
+    assert!(cut.end == ProcessEnd::Exited(0));
+    assert!(cut.output == b"abcd".to_vec());
+    assert!(cut.is_cut);
+    let exact = program(&["/bin/sh", "-c", "printf abcd"], &folder, &[]);
+    let whole = process::run(&exact, &Limits { millis: 5000, bytes: 4 }, || true).unwrap();
+    assert!(whole.end == ProcessEnd::Exited(0));
+    assert!(whole.output == b"abcd".to_vec());
+    assert!(!whole.is_cut);
+    let none = process::run(&over, &Limits { millis: 5000, bytes: 0 }, || true).unwrap();
+    assert!(none.end == ProcessEnd::Exited(0));
+    assert!(none.output.is_empty());
+    assert!(none.is_cut);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_full_megabyte_pipe_is_read() {
+    let folder = temp_folder("runfull");
+    let prog = program(
+        &["/bin/sh", "-c", "/bin/dd if=/dev/zero bs=1024 count=1024 2>/dev/null"],
+        &folder,
+        &[],
+    );
+    let ended = process::run(
+        &prog,
+        &Limits { millis: 5000, bytes: 2_000_000 },
+        || true,
+    ).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.output.len() == 1_048_576);
+    assert!(ended.output.iter().all(|byte| *byte == 0));
+    assert!(!ended.is_cut);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn output_right_before_the_end_is_kept() {
+    let folder = temp_folder("runlast");
+    let prog = program(&["/bin/sh", "-c", "printf last; exit 0"], &folder, &[]);
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.output == b"last".to_vec());
+    assert!(!ended.is_cut);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn left_behind_group_is_killed_and_not_waited() {
+    let folder = temp_folder("runbehind");
+    let prog = program(
+        &["/bin/sh", "-c", "/bin/sleep 1000 & echo $!; exit 0"],
+        &folder,
+        &[],
+    );
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.millis < 2000);
+    let text = String::from_utf8(ended.output).unwrap();
+    let pid = text.trim().parse::<i32>().unwrap();
+    assert!(pid > 1);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_background_writer_a_second_later_does_not_write() {
+    let folder = temp_folder("runlate");
+    let marker = format!("{folder}/marker");
+    let command = format!("(/bin/sleep 1; echo done > {marker}) & exit 0");
+    let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.millis < 1000);
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_setsid_child_goes_on() {
+    let folder = temp_folder("runsetsid");
+    let pid_file = format!("{folder}/pid");
+    let marker = format!("{folder}/marker");
+    let command = format!(
+        "/usr/bin/setsid /bin/sh -c 'echo $$ > {pid_file}; /bin/sleep 1; echo done > {marker}' & while [ ! -f {pid_file} ]; do /bin/sleep 0.01; done; exit 0"
+    );
+    let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.millis < 1000);
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    let mut waited = 0;
+    while std::fs::metadata(marker.as_str()).is_err() && waited < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        waited += 1;
+    }
+    assert!(std::fs::metadata(marker.as_str()).is_ok());
+    if let Ok(text) = std::fs::read_to_string(pid_file.as_str()) {
+        if let Ok(pid) = text.trim().parse::<i32>() {
+            let _ = linux::kill(pid, 9);
+        }
+    }
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn processor_and_memory_counts_are_reported() {
+    let folder = temp_folder("runcounts");
+    let prog = program(&["/bin/sh", "-c", "while :; do :; done"], &folder, &[]);
+    let ended = process::run(&prog, &Limits { millis: 200, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::TimeUp);
+    assert!(ended.millis >= 150);
+    assert!(ended.millis < 2000);
+    assert!(ended.processor_millis >= 50);
+    assert!(ended.memory_kib > 0);
+    assert!(ended.output.is_empty());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn run_descriptors_run_out_with_emfile() {
+    let folder = temp_folder("runemfile");
+    let prog = program(&["/bin/sh", "-c", "exit 0"], &folder, &[]);
+    let limits = Limits { millis: 5000, bytes: 100 };
+    let files = exhaust_descriptors();
+    let pipe_error = process::run(&prog, &limits, || true).err().unwrap();
+    assert!(pipe_error.contains("pipe"));
+    assert!(pipe_error.contains("24"));
+    drop(files);
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    let (mut child_reader, child_writer) = std::io::pipe().unwrap();
+    let started_file = format!("{folder}/started");
+    let marker = format!("{folder}/late");
+    let command = format!(
+        "(trap '' TERM HUP INT QUIT; echo started > {started_file}; /bin/sleep 0.2; echo late > {marker}) & /bin/sleep 1000"
+    );
+    let long_prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
+    let child = process::start(&long_prog, &child_writer).unwrap();
+    drop(child_writer);
+    let mut tries = 0;
+    while std::fs::metadata(started_file.as_str()).is_err() && tries < 100 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        tries += 1;
+    }
+    assert!(std::fs::metadata(started_file.as_str()).is_ok());
+    let files = exhaust_descriptors();
+    let pidfd_error = process::run_started(
+        child,
+        reader,
+        writer,
+        &limits,
+        || true,
+    ).err().unwrap();
+    assert!(pidfd_error.contains("pidfd_open"));
+    assert!(pidfd_error.contains("24"));
+    drop(files);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+    let mut bytes = Vec::new();
+    child_reader.read_to_end(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+    assert!(linux::look(child).err() == Some(10));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn ended_values_are_dropped() {
+    let values = vec![
+        ProcessEnded {
+            end: ProcessEnd::Exited(1),
+            output: vec![1u8, 2],
+            is_cut: false,
+            millis: 1,
+            processor_millis: 2,
+            memory_kib: 3,
+        },
+        ProcessEnded {
+            end: ProcessEnd::Killed(9),
+            output: vec![3u8],
+            is_cut: true,
+            millis: 4,
+            processor_millis: 5,
+            memory_kib: 6,
+        },
+        ProcessEnded {
+            end: ProcessEnd::TimeUp,
+            output: vec![4u8],
+            is_cut: false,
+            millis: 7,
+            processor_millis: 8,
+            memory_kib: 9,
+        },
+        ProcessEnded {
+            end: ProcessEnd::Unwanted,
+            output: Vec::new(),
+            is_cut: true,
+            millis: 10,
+            processor_millis: 11,
+            memory_kib: 12,
+        },
+    ];
+    assert!(values.len() == 4);
+    drop(values);
+    let ends = vec![
+        ProcessEnd::Exited(1),
+        ProcessEnd::Killed(9),
+        ProcessEnd::TimeUp,
+        ProcessEnd::Unwanted,
+    ];
+    assert!(ends.len() == 4);
+    drop(ends);
+    let limits = Limits { millis: 1, bytes: 2 };
+    assert!(limits.millis == 1);
+    drop(limits);
+}
+
+fn draining_reads_without_waiting_and_stops_when_empty() {
+    assert!(!process::drain_more(-1, 0));
+    assert!(process::drain_more(0, 0));
+    assert!(process::drain_more(0, 1_048_575));
+    assert!(!process::drain_more(0, 1_048_576));
+    assert!(!process::drain_more(0, 2_000_000));
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let descriptor = reader.as_raw_fd() as i32;
+    writer.write_all(b"hello").unwrap();
+    let mut output = Vec::new();
+    let mut is_cut = false;
+    let mut buffer = [0u8; 2];
+    process::drain_pipe(descriptor, &mut buffer, &mut output, &mut is_cut, 100);
+    assert!(output == b"hello".to_vec());
+    assert!(!is_cut);
+
+    let (cut_reader, mut cut_writer) = std::io::pipe().unwrap();
+    let cut_descriptor = cut_reader.as_raw_fd() as i32;
+    cut_writer.write_all(b"hello").unwrap();
+    let mut cut_output = Vec::new();
+    let mut cut_is_cut = false;
+    process::drain_pipe(cut_descriptor, &mut buffer, &mut cut_output, &mut cut_is_cut, 2);
+    assert!(cut_output == b"he".to_vec());
+    assert!(cut_is_cut);
+
+    let mut none = Vec::new();
+    let mut none_cut = false;
+    process::drain_pipe(-1, &mut buffer, &mut none, &mut none_cut, 100);
+    assert!(none.is_empty());
+    assert!(!none_cut);
+    drop(writer);
+    drop(reader);
+    drop(cut_writer);
+    drop(cut_reader);
 }
 
 fn threads_start_programs_at_once() {
     let folder = temp_folder("threads");
+    let long_pid_file = format!("{folder}/long_pid");
+    let quick_fd_file = format!("{folder}/quick_fds");
     let first_barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let second_barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let first_folder = folder.clone();
@@ -489,50 +1089,69 @@ fn threads_start_programs_at_once() {
     let first_b2 = second_barrier.clone();
     let second_b1 = first_barrier.clone();
     let second_b2 = second_barrier.clone();
+    let first_pid_file = long_pid_file.clone();
+    let second_pid_file = long_pid_file.clone();
+    let second_fd_file = quick_fd_file.clone();
     let first = std::thread::spawn(move || {
-        let (_reader, writer) = std::io::pipe().unwrap();
         first_b1.wait();
-        let long_prog = program(&["/bin/sleep", "1000"], &first_folder, &[]);
-        let long_child = process::start(&long_prog, &writer).unwrap();
-        drop(writer);
+        let long_command = format!("echo $$ > {first_pid_file}; /bin/sleep 1000");
+        let long_prog = program(
+            &["/bin/sh", "-c", long_command.as_str()],
+            &first_folder,
+            &["PATH=/bin:/usr/bin"],
+        );
+        let long = process::run(
+            &long_prog,
+            &Limits { millis: 500, bytes: 100 },
+            || true,
+        ).unwrap();
+        assert!(long.end == ProcessEnd::TimeUp);
+        assert!(long.output.is_empty());
         first_b2.wait();
         for _ in 0..3 {
-            let (mut reader, writer) = std::io::pipe().unwrap();
             let quick = program(&["/bin/sh", "-c", "echo ok"], &first_folder, &[]);
-            let child = process::start(&quick, &writer).unwrap();
-            drop(writer);
-            let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes).unwrap();
-            assert!(bytes == b"ok\n");
-            assert!(linux::wait(child).unwrap().end == End::Exited(0));
+            let ended = process::run(
+                &quick,
+                &Limits { millis: 5000, bytes: 100 },
+                || true,
+            ).unwrap();
+            assert!(ended.end == ProcessEnd::Exited(0));
+            assert!(ended.output == b"ok\n".to_vec());
         }
-        long_child
     });
     let second = std::thread::spawn(move || {
-        let (mut reader, writer) = std::io::pipe().unwrap();
         second_b1.wait();
-        let quick = program(&["/bin/sh", "-c", "echo ok"], &second_folder, &[]);
-        let child = process::start(&quick, &writer).unwrap();
+        let quick_command = format!(
+            "while [ ! -f {second_pid_file} ]; do /bin/sleep 0.01; done; read p < {second_pid_file}; if kill -0 \"$p\" 2>/dev/null; then echo ok; else echo gone; fi; /bin/ls /proc/$$/fd | /bin/cat > {second_fd_file}"
+        );
+        let quick_prog = program(
+            &["/bin/sh", "-c", quick_command.as_str()],
+            &second_folder,
+            &["PATH=/bin:/usr/bin"],
+        );
+        let ended = process::run(
+            &quick_prog,
+            &Limits { millis: 1000, bytes: 100 },
+            || true,
+        ).unwrap();
+        assert!(ended.end == ProcessEnd::Exited(0));
+        assert!(ended.output == b"ok\n".to_vec());
+        assert!(ended.millis < 400);
+        let fds = std::fs::read_to_string(second_fd_file.as_str()).unwrap();
+        assert!(fds == "0\n1\n2\n");
         second_b2.wait();
-        drop(writer);
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).unwrap();
-        assert!(bytes == b"ok\n");
-        assert!(linux::wait(child).unwrap().end == End::Exited(0));
         for _ in 0..3 {
-            let (mut reader, writer) = std::io::pipe().unwrap();
             let quick = program(&["/bin/sh", "-c", "echo ok"], &second_folder, &[]);
-            let child = process::start(&quick, &writer).unwrap();
-            drop(writer);
-            let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes).unwrap();
-            assert!(bytes == b"ok\n");
-            assert!(linux::wait(child).unwrap().end == End::Exited(0));
+            let ended = process::run(
+                &quick,
+                &Limits { millis: 5000, bytes: 100 },
+                || true,
+            ).unwrap();
+            assert!(ended.end == ProcessEnd::Exited(0));
+            assert!(ended.output == b"ok\n".to_vec());
         }
     });
-    let long_child = first.join().unwrap();
+    first.join().unwrap();
     second.join().unwrap();
-    assert!(linux::kill(long_child, 9) == 0);
-    assert!(linux::wait(long_child).unwrap().end == End::Killed(9));
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }

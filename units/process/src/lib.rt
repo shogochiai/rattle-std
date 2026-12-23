@@ -4,15 +4,282 @@
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::{PipeWriter, Read};
+use std::io::{PipeReader, PipeWriter, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::time::Instant;
 
 /// A program to start: its words, the folder it works in, and its NAME=VALUE names.
 pub struct Program {
     pub words: Vec<String>,
     pub folder: String,
     pub names: Vec<String>,
+}
+
+/// How long a program may run and how much of its output is kept.
+pub struct Limits {
+    pub millis: u64,
+    pub bytes: usize,
+}
+
+/// How a program ended: by its own code, by a signal, when its time was up, or when it was no longer wanted.
+#[derive(PartialEq)]
+pub enum End {
+    Exited(u8),
+    Killed(u8),
+    TimeUp,
+    Unwanted,
+}
+
+/// A program's end, the output kept, whether more was cut, and the time and resources it used.
+pub struct Ended {
+    pub end: End,
+    pub output: Vec<u8>,
+    pub is_cut: bool,
+    pub millis: u64,
+    pub processor_millis: u64,
+    pub memory_kib: u64,
+}
+
+/// How long the next wait for a descriptor may take: at most 50 ms and the time that is left.
+pub fn next_wait(limit_millis: u64, elapsed_millis: u64) -> i32 {
+    let remaining = limit_millis.saturating_sub(elapsed_millis);
+    if remaining < 50 {
+        remaining as i32
+    } else {
+        50
+    }
+}
+
+/// How many bytes of an incoming chunk are kept, from the start, under a cap.
+pub fn kept_count(cap: usize, held: usize, incoming: usize) -> usize {
+    let room = cap.saturating_sub(held);
+    if incoming < room {
+        incoming
+    } else {
+        room
+    }
+}
+
+/// The number of bytes a read answer gives, or 0 for an end or an error.
+pub fn read_count(answer: isize) -> usize {
+    if answer > 0 {
+        answer as usize
+    } else {
+        0
+    }
+}
+
+/// Whether more of the pipe should be read after the end: its descriptor is open and under 1 MiB was read.
+pub fn drain_more(descriptor: i32, drained: usize) -> bool {
+    descriptor >= 0 && drained < 1_048_576
+}
+
+/// A program's processor milliseconds from its user and system microseconds.
+pub fn processor_millis(user_micros: u64, system_micros: u64) -> u64 {
+    user_micros.saturating_add(system_micros) / 1000
+}
+
+fn end_from(ended: &linux::Ended) -> End {
+    match ended.end {
+        linux::End::Exited(code) => End::Exited(code),
+        linux::End::Killed(signal) => End::Killed(signal),
+    }
+}
+
+fn end_chosen(chosen: &Option<End>, waited: &linux::Ended) -> End {
+    match chosen {
+        Some(End::Exited(code)) => End::Exited(*code),
+        Some(End::Killed(signal)) => End::Killed(*signal),
+        Some(End::TimeUp) => End::TimeUp,
+        Some(End::Unwanted) => End::Unwanted,
+        None => end_from(waited),
+    }
+}
+
+/// What `run` answers from what `wait` gave: the end it chose, or the waited end, with its counts.
+pub fn ended_from(
+    chosen: Option<End>,
+    waited: Result<linux::Ended, i32>,
+    output: Vec<u8>,
+    is_cut: bool,
+    millis: u64,
+) -> Result<Ended, String> {
+    match waited {
+        Ok(waited) => {
+            let end = end_chosen(&chosen, &waited);
+            Ok(Ended {
+                end,
+                output,
+                is_cut,
+                millis,
+                processor_millis: processor_millis(waited.user_micros, waited.system_micros),
+                // The child begins as a copy of this process, so its most memory is never much below this process's at the start.
+                memory_kib: waited.memory_kib,
+            })
+        }
+        Err(error) => {
+            drop(output);
+            Err(format!("wait: {error}"))
+        }
+    }
+}
+
+fn keep_output(output: &mut Vec<u8>, is_cut: &mut bool, buffer: &[u8], count: usize, cap: usize) {
+    let keep = kept_count(cap, output.len(), count);
+    for byte in buffer.iter().take(keep) {
+        output.push(*byte);
+    }
+    if keep < count {
+        *is_cut = true;
+    }
+}
+
+/// Whether the program should stop now: an end seen first, then its time, then whether it is wanted.
+pub fn stop_of(ended: bool, elapsed_millis: u64, limit_millis: u64, is_wanted: bool) -> Option<Option<End>> {
+    if ended {
+        Some(None)
+    } else if elapsed_millis >= limit_millis {
+        Some(Some(End::TimeUp))
+    } else if !is_wanted {
+        Some(Some(End::Unwanted))
+    } else {
+        None
+    }
+}
+
+fn read_once(fd: i32, buffer: &mut [u8], output: &mut Vec<u8>, is_cut: &mut bool, cap: usize) -> usize {
+    let count = read_count(std::os::linux::read(fd as u32, buffer));
+    keep_output(output, is_cut, buffer, count, cap);
+    count
+}
+
+fn take_ready(
+    readable: bool,
+    reader_fd: i32,
+    buffer: &mut [u8],
+    output: &mut Vec<u8>,
+    is_cut: &mut bool,
+    cap: usize,
+) -> i32 {
+    if readable {
+        if read_once(reader_fd, buffer, output, is_cut, cap) == 0 {
+            return -1;
+        }
+    }
+    reader_fd
+}
+
+fn watch<F: Fn() -> bool>(
+    pidfd: i32,
+    mut reader_fd: i32,
+    beginning: Instant,
+    limits: &Limits,
+    is_wanted: F,
+    buffer: &mut [u8],
+    output: &mut Vec<u8>,
+    is_cut: &mut bool,
+) -> (Option<End>, i32) {
+    let mut stop: Option<Option<End>> = None;
+    loop {
+        let elapsed = beginning.elapsed().as_millis() as u64;
+        let wait_for = next_wait(limits.millis, elapsed);
+        let (readable, ended) = linux::ready(reader_fd, pidfd, wait_for);
+        reader_fd = take_ready(readable, reader_fd, buffer, output, is_cut, limits.bytes);
+        let elapsed = beginning.elapsed().as_millis() as u64;
+        stop = stop_of(ended, elapsed, limits.millis, is_wanted());
+        if stop.is_some() {
+            break;
+        }
+    }
+    (stop.unwrap_or(None), reader_fd)
+}
+
+fn drain_step(
+    descriptor: i32,
+    drained: usize,
+    buffer: &mut [u8],
+    output: &mut Vec<u8>,
+    is_cut: &mut bool,
+    cap: usize,
+) -> Option<usize> {
+    if !drain_more(descriptor, drained) {
+        return None;
+    }
+    let (readable, _) = linux::ready(descriptor, -1, 0);
+    if !readable {
+        return None;
+    }
+    let count = read_once(descriptor, buffer, output, is_cut, cap);
+    if count == 0 {
+        return None;
+    }
+    Some(drained.saturating_add(count))
+}
+
+/// Reads what is ready in the pipe after the end, without waiting, at most 1 MiB.
+pub fn drain_pipe(descriptor: i32, buffer: &mut [u8], output: &mut Vec<u8>, is_cut: &mut bool, cap: usize) {
+    let mut drained = 0usize;
+    loop {
+        if let Some(more) = drain_step(descriptor, drained, buffer, output, is_cut, cap) {
+            drained = more;
+        } else {
+            break;
+        }
+    }
+}
+
+/// Runs a program to its end under `limits`, stopping when `is_wanted` says no, and gives how it ended and
+/// what it used.
+pub fn run<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
+    let (reader, writer) = match std::io::pipe() {
+        Ok(pair) => pair,
+        Err(error) => return Err(format!("pipe: {error}")),
+    };
+    let child = start(program, &writer)?;
+    run_started(child, reader, writer, limits, is_wanted)
+}
+
+/// Finishes a program that `start` already started, reading its output on `reader` and writing it on `writer`
+/// until it ends, its time is up, or `is_wanted` says no.
+pub fn run_started<F: Fn() -> bool>(
+    child: i32,
+    reader: PipeReader,
+    writer: PipeWriter,
+    limits: &Limits,
+    is_wanted: F,
+) -> Result<Ended, String> {
+    let beginning = Instant::now();
+    let answer = std::os::linux::pidfd_open(child as u32, 0);
+    if answer < 0 {
+        let error = failure_of(answer);
+        let _ = linux::kill_group(child, 9);
+        let _ = linux::wait(child);
+        return Err(format!("pidfd_open: {error}"));
+    }
+    let pidfd = answer as i32;
+    drop(writer);
+    let mut output: Vec<u8> = Vec::new();
+    let mut is_cut = false;
+    let mut buffer = [0u8; 65536];
+    let (chosen, reader_fd) = watch(
+        pidfd,
+        reader.as_raw_fd() as i32,
+        beginning,
+        limits,
+        is_wanted,
+        &mut buffer,
+        &mut output,
+        &mut is_cut,
+    );
+    let millis = beginning.elapsed().as_millis() as u64;
+    let _ = linux::kill_group(child, 9);
+    drain_pipe(reader_fd, &mut buffer, &mut output, &mut is_cut, limits.bytes);
+    let result = ended_from(chosen, linux::wait(child), output, is_cut, millis);
+    unsafe {
+        std::os::linux::close(pidfd as u32);
+    }
+    result
 }
 
 /// The names of this process that are UTF-8, each as NAME=VALUE.
@@ -109,7 +376,9 @@ pub fn step_name(step: usize) -> &'static str {
         "dup2",
         "dup2",
         "dup2",
+        "close_range_cloexec",
         "execute",
+        "unknown",
     ];
     match names.get(step) {
         Some(name) => *name,
@@ -209,7 +478,7 @@ fn run_child(
         failure_of(std::os::linux::close_range_cloexec(3, 0xffff_ffff, 4)),
     ];
     let (step, error) = first_failure(&answers).unwrap_or_else(|| {
-        (9usize, linux::execute(words, names))
+        (10usize, linux::execute(words, names))
     });
     let bytes = [step as u8, error as u8];
     std::os::linux::write(report, &bytes);
