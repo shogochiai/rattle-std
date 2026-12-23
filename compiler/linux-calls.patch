@@ -1,0 +1,1497 @@
+From d004bfad6ffe7d36129c55123d7748c4b26bbbe8 Mon Sep 17 00:00:00 2001
+From: luci.rt
+Date: Tue, 22 Dec 2026 23:34:16 +0000
+Subject: [PATCH 3/4] Let a program import Linux's own calls, which the link
+ makes with no image
+
+An `unsafe extern "C"` import can now have a `link_name` such as
+`linux.fork`. The link defines each such symbol itself, as the few
+instructions that make the system call, so a program that imports nothing
+else needs no `--image`, no libc and no C compiler. So a crate in pure
+Rattle can start programs, which std can't. With an image it works the
+same way, and the image isn't asked for these names.
+
+compiler/backend/abi/ffi/foreign/src/linux.rt has the table: all 336 calls
+of x86-64 but the 45 that would break what the runtime relies on or that
+Linux has no more, with the reasons. Resolving names refuses any other
+`linux.` name where it is declared. The link's error for a program that
+also calls foreign code names that function.
+
+A dev `rattle build` drops the types that no code needs, but an adapter
+reads those that it passes, so such a build now keeps them. An incremental
+build, `rattle build -O3` and a verdict with no image refuse these calls.
+
+A link with no such import takes the path that it took before. For all 210
+crates of the compiler, the compiler before this change and the one after
+it write the same interfaces, bodies and objects, but for the hash of the
+compiler in their headers.
+
+The proofs of foreign, adapters, hosted and resolve pass. Those of cli and
+of the binary have not been run.
+
+---
+ rattle/compiler/backend/abi/ffi/README.md     |  29 ++
+ .../abi/ffi/adapters/proofs/Answers.antt      |   1 +
+ .../ffi/adapters/proofs/Answers/Linux.antt    |  17 +
+ .../abi/ffi/adapters/proofs/Invariants.antt   |   2 +
+ .../ffi/adapters/proofs/Invariants/Linux.antt |  12 +
+ .../backend/abi/ffi/adapters/src/lib.rt       |  46 ++-
+ .../backend/abi/ffi/adapters/src/linux.rt     |  38 ++
+ .../backend/abi/ffi/foreign/src/lib.rt        |   2 +
+ .../backend/abi/ffi/foreign/src/linux.rt      | 364 ++++++++++++++++++
+ .../backend/abi/ffi/hosted/BUILD.bazel        |   1 +
+ .../backend/abi/ffi/hosted/src/boundary.rt    |   1 +
+ .../backend/abi/ffi/hosted/src/image.rt       |   7 +-
+ .../backend/abi/ffi/hosted/src/table.rt       |   4 +-
+ rattle/compiler/cli/rattle/BUILD.bazel        |   1 +
+ rattle/compiler/cli/rattle/src/build.rt       |   5 +-
+ .../cli/rattle/src/build/executable.rt        |   8 +-
+ rattle/compiler/cli/rattle/src/foreign.rt     |  40 +-
+ rattle/compiler/cli/specs/Allows.antt         |   2 +
+ rattle/compiler/cli/src/messages.rt           |   4 +
+ rattle/compiler/cli/src/steps.rt              |  33 +-
+ .../compiler/resolve/src/collect/foreign.rt   |   9 +-
+ rattle/compiler/resolve/src/error.rt          |   3 +
+ rattle/library/std/README.md                  |   2 +-
+ rattle/tests/errors/foreign/system_calls.rt   |  15 +
+ .../tests/errors/foreign/system_calls.stderr  |  19 +
+ rattle/tests/ffi/processes/BUILD.bazel        |  18 +
+ rattle/tests/ffi/processes/src/main.rt        | 236 ++++++++++++
+ rattle/tests/unproved/BUILD.bazel             |  11 +
+ rattle/tests/unproved/system_calls.sh         |  93 +++++
+ 29 files changed, 991 insertions(+), 32 deletions(-)
+ create mode 100644 rattle/compiler/backend/abi/ffi/adapters/proofs/Answers/Linux.antt
+ create mode 100644 rattle/compiler/backend/abi/ffi/adapters/proofs/Invariants/Linux.antt
+ create mode 100644 rattle/compiler/backend/abi/ffi/adapters/src/linux.rt
+ create mode 100644 rattle/compiler/backend/abi/ffi/foreign/src/linux.rt
+ create mode 100644 rattle/tests/errors/foreign/system_calls.rt
+ create mode 100644 rattle/tests/errors/foreign/system_calls.stderr
+ create mode 100644 rattle/tests/ffi/processes/BUILD.bazel
+ create mode 100644 rattle/tests/ffi/processes/src/main.rt
+ create mode 100755 rattle/tests/unproved/system_calls.sh
+
+diff --git a/rattle/compiler/backend/abi/ffi/README.md b/rattle/compiler/backend/abi/ffi/README.md
+index ac8f1f56d..be2d91f84 100644
+--- a/rattle/compiler/backend/abi/ffi/README.md
++++ b/rattle/compiler/backend/abi/ffi/README.md
+@@ -70,6 +70,35 @@ extern "Rust" {
+ 
+ `rattle shims` writes a Rust function for each import, so rustc refuses a wrong name, type, marker or lifetime.
+ 
++## System calls
++
++An import can name one of Linux's own calls, and then the link makes it, with no foreign code:
++
++```rattle
++unsafe extern "C" {
++    #[link_name = "linux.fork"]
++    #[unconfined]
++    safe fn fork() -> isize;
++
++    #[link_name = "linux.execve"]
++    #[unconfined]
++    fn execve(path: *const u8, words: *const *const u8, variables: *const *const u8) -> isize
++        requires { .. };
++
++    #[link_name = "linux.exit_group"]
++    #[unconfined]
++    safe fn exit_group(status: i32) -> !;
++}
++```
++
++A program that imports nothing else needs no image, so it names no `cc_deps` and has no libc. One with an image can import them too. [The table](foreign/src/linux.rt) has every call but those that would break what the runtime relies on, such as `mmap` and `clone`. [This test](../../../../tests/ffi/processes) starts programs, and gives one a terminal.
++
++- The result is Linux's, so an error is a negative number, and nothing sets `errno`. A struct is Linux's too, which may not be C's, as for `rt_sigaction`.
++- The contract is an axiom, as for any import.
++- Between a `fork` and an `execve`, the child can make any of these calls, with arguments that were ready before the `fork`. It has to end by `linux.exit_group`, since `process::exit` would also write out the text that standard output had buffered. With an image, libc doesn't know of the `fork`, so the child mustn't call it.
++- `rt_sigaction` can only ignore a signal or give it back its default, since no signal may have a handler.
++- An incremental build, `rattle build -O3` and a verdict with no image refuse these imports. To optimize such a program, link what `rattle object -O3` writes.
++
+ ## Building
+ 
+ Under Bazel, a crate that has an `extern` block or calls through a C pointer names its libraries in `cc_deps` or `rust_deps`, and so does a binary above one. An empty list is enough for libc and Rust's std. The image is linked with Rust's toolchain and std even if there are only `cc_deps`, which can add a few megabytes of trusted code.
+diff --git a/rattle/compiler/backend/abi/ffi/adapters/proofs/Answers.antt b/rattle/compiler/backend/abi/ffi/adapters/proofs/Answers.antt
+index bc7a1de0e..802e0472d 100644
+--- a/rattle/compiler/backend/abi/ffi/adapters/proofs/Answers.antt
++++ b/rattle/compiler/backend/abi/ffi/adapters/proofs/Answers.antt
+@@ -2,5 +2,6 @@
+ -- SPDX-License-Identifier: Apache-2.0
+ 
+ pub mod Code
++pub mod Linux
+ pub mod Root
+ pub mod Pointers
+diff --git a/rattle/compiler/backend/abi/ffi/adapters/proofs/Answers/Linux.antt b/rattle/compiler/backend/abi/ffi/adapters/proofs/Answers/Linux.antt
+new file mode 100644
+index 000000000..cae664323
+--- /dev/null
++++ b/rattle/compiler/backend/abi/ffi/adapters/proofs/Answers/Linux.antt
+@@ -0,0 +1,17 @@
++-- SPDX-License-Identifier: Apache-2.0
++
++from RattleGenerated.Prelude use ThisTarget
++mod Linux {𝓁} ⦃this_target : ThisTarget⦄ where
++from Prim.Native.Nat use ◌-◌
++use Rattle.adapters.crate.needs {𝓁} as goal
++use Rattle.goal_lemmas.specs.Loops as loops
++from std.List use ◌∷◌
++from std.Path use ◌≡◌
++
++pub linux-system_calls-loop-name-preserved : goal.linux-system_calls-loop-name-preserved-goal
++linux-system_calls-loop-name-preserved known =
++    let name-loop = known.loop-name.invariant in
++    let name-steps : known.loop-name.name-iterator ≡ known.in-Some.field-0.now
++          ∷ known.borrow-next.new =
++      rw known.in-Some.is at known.next.ensures.value.lower in
++    loops.counted_step name-loop name-steps grind_qf
+diff --git a/rattle/compiler/backend/abi/ffi/adapters/proofs/Invariants.antt b/rattle/compiler/backend/abi/ffi/adapters/proofs/Invariants.antt
+index 916cc2900..ca966f33b 100644
+--- a/rattle/compiler/backend/abi/ffi/adapters/proofs/Invariants.antt
++++ b/rattle/compiler/backend/abi/ffi/adapters/proofs/Invariants.antt
+@@ -2,6 +2,7 @@
+ -- SPDX-License-Identifier: Apache-2.0
+ 
+ mod invariants {𝓁} where
++pub mod Linux
+ pub mod Pointers
+ pub mod Plan
+ pub mod Root
+@@ -9,6 +10,7 @@ pub mod Code
+ pub from Rattle.adapters.crate.invariants.Code {𝓁} use
+     code-assemble, code-impl-Adapter-a-pass_arguments, code-impl-Adapter-a-return_in_registers,
+     code-impl-Adapter-a-save_arguments
++pub from Rattle.adapters.crate.invariants.Linux {𝓁} use linux-system_calls
+ pub from Rattle.adapters.crate.invariants.Root {𝓁} use
+     crossings, declare_functions, declared_items, definitions, exports, imported_names, needs_image,
+     thread_end
+diff --git a/rattle/compiler/backend/abi/ffi/adapters/proofs/Invariants/Linux.antt b/rattle/compiler/backend/abi/ffi/adapters/proofs/Invariants/Linux.antt
+new file mode 100644
+index 000000000..15c171fa8
+--- /dev/null
++++ b/rattle/compiler/backend/abi/ffi/adapters/proofs/Invariants/Linux.antt
+@@ -0,0 +1,12 @@
++-- SPDX-License-Identifier: Apache-2.0
++
++from RattleGenerated.Prelude use ThisTarget
++mod Linux {𝓁} ⦃this_target : ThisTarget⦄ where
++from Prim.Native.Nat use ◌-◌
++use Rattle.adapters.crate.given {𝓁} as goal
++use Rattle.goal_lemmas.specs.Loops as loops
++
++abbrev pub linux-system_calls : goal.linux-system_calls-given {0}
++linux-system_calls = record {
++  loop-name = λ now. loops.Counted now.name-iterator-initial now.name-iterator λ name-index. Unit;
++}
+diff --git a/rattle/compiler/backend/abi/ffi/adapters/src/lib.rt b/rattle/compiler/backend/abi/ffi/adapters/src/lib.rt
+index d169e1526..173b5818d 100644
+--- a/rattle/compiler/backend/abi/ffi/adapters/src/lib.rt
++++ b/rattle/compiler/backend/abi/ffi/adapters/src/lib.rt
+@@ -12,6 +12,7 @@
+ 
+ mod classes;
+ mod code;
++mod linux;
+ mod plan;
+ mod pointers;
+ 
+@@ -20,6 +21,7 @@ pub use code::{RED_ZONE_BYTES, bound_floats};
+ use foreign::{Crossing, Role};
+ use layout::{ItemMap, Types};
+ use limits::CompilationConfig;
++pub use linux::system_calls;
+ use mir::PackedDeclaration;
+ use object::{Contents, Declaration, Definition, Object, Symbol, foreign_id};
+ use plan::Plan;
+@@ -68,10 +70,10 @@ pub fn thread_end(objects: &[Object]) -> Option<ItemId> {
+     None
+ }
+ 
+-/// Names a function that calls foreign code, if there is one.
++/// Names a function that calls foreign code, if there is one. A system call isn't, as the link makes it.
+ pub fn needs_image(objects: &[Object]) -> Option<Name> {
+     for crossing in &crossings(objects) {
+-        if !matches!(crossing.role(), Role::Entry | Role::ThreadEnd) {
++        if !matches!(crossing.role(), Role::Entry | Role::ThreadEnd) && !is_system_call(crossing) {
+             return Some(crossing.symbol().unwrap_or(crossing.name()).clone());
+         }
+     }
+@@ -81,11 +83,35 @@ pub fn needs_image(objects: &[Object]) -> Option<Name> {
+ /// Adds an object of adapters, and makes each `extern "C" fn` pointer point to code.
+ #[partial]
+ pub fn add(objects: Vec<Object>, limits: CompilationConfig) -> Result<Vec<Object>, Error> {
+-    let (all, items) = (crossings(&objects), declared_items(&objects, limits));
+-    let mut types = Types::new(&items);
++    let all = crossings(&objects);
++    add_all(objects, &all, vec![enter()], limits)
++}
++
++/// The same for a program with no image, whose only imports are system calls. It adds those too. No
++/// foreign code calls such a program, so an `extern "C" fn` gets no adapter.
++#[partial]
++pub fn add_standalone(
++    objects: Vec<Object>,
++    limits: CompilationConfig,
++) -> Result<Vec<Object>, Error> {
++    let (mut calls, imports) = (crossings(&objects), imported_names(&objects));
++    calls.retain(|it| is_system_call(it));
++    let mut linked = add_all(objects, &calls, Vec::new(), limits)?;
++    linked.push(Object::new(linux::system_calls(&imports), Vec::new()));
++    Ok(linked)
++}
+ 
+-    let (mut adapters, mut imports) = (Vec::new(), vec![enter()]);
+-    for crossing in &all {
++/// `imports` are those of the adapters' object, but for foreign functions and what the adapters enter.
++#[partial]
++fn add_all(
++    objects: Vec<Object>,
++    all: &[Crossing],
++    mut imports: Vec<Declaration>,
++    limits: CompilationConfig,
++) -> Result<Vec<Object>, Error> {
++    let items = declared_items(&objects, limits);
++    let (mut types, mut adapters) = (Types::new(&items), Vec::new());
++    for crossing in all {
+         adapters.push(define(&mut types, crossing)?);
+         if let Some(name) = imported_name(crossing) {
+             imports.push(Declaration::foreign(name.as_str()));
+@@ -97,9 +123,9 @@ pub fn add(objects: Vec<Object>, limits: CompilationConfig) -> Result<Vec<Object
+     for definition in &adapters {
+         shared.push(definition.declaration().clone());
+     }
+-    let mut linked = pointers::redirect(&objects, &all, &shared);
++    let mut linked = pointers::redirect(&objects, all, &shared);
+ 
+-    imports.append(&mut declare_functions(&objects, &all));
++    imports.append(&mut declare_functions(&objects, all));
+     linked.push(Object::new(adapters, imports));
+     Ok(linked)
+ }
+@@ -150,6 +176,10 @@ fn imported_name(crossing: &Crossing) -> Option<&Name> {
+     }
+ }
+ 
++fn is_system_call(crossing: &Crossing) -> bool {
++    imported_name(crossing).is_some_and(|it| foreign::system_call(it.as_str()).is_some())
++}
++
+ fn crossings(objects: &[Object]) -> Vec<Crossing> {
+     let mut found = Vec::new();
+     for definition in definitions(objects) {
+diff --git a/rattle/compiler/backend/abi/ffi/adapters/src/linux.rt b/rattle/compiler/backend/abi/ffi/adapters/src/linux.rt
+new file mode 100644
+index 000000000..03b2af62e
+--- /dev/null
++++ b/rattle/compiler/backend/abi/ffi/adapters/src/linux.rt
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: Apache-2.0
++
++//! The system calls that a program imports, each as a function that has C's calling convention.
++
++use assembler::Assembler;
++use assembler::Instruction::{Mov, Ret, Syscall};
++use assembler::Register::{R10, Rax, Rcx};
++use assembler::Source::{Imm, Reg};
++use base::Name;
++use object::{Contents, Declaration, Definition};
++use std::collections::HashSet;
++
++/// Defines the system calls among these imports, which may come more than once.
++pub fn system_calls(imports: &[Name]) -> Vec<Definition> {
++    let (mut defined, mut all) = (HashSet::new(), Vec::new());
++    for name in imports {
++        if let Some(number) = foreign::system_call(name.as_str())
++            && defined.insert(number)
++        {
++            all.push(stub(name.as_str(), number));
++        }
++    }
++    all
++}
++
++/// Linux takes its arguments where C does, but for the fourth, since `syscall` overwrites `rcx`. The
++/// result is Linux's own, so an error is a negative number.
++fn stub(name: &str, number: u16) -> Definition {
++    let mut asm = Assembler::new();
++    asm.emit(Mov(R10, Reg(Rcx)));
++    asm.emit(Mov(Rax, Imm(number as i32)));
++    asm.emit(Syscall);
++    asm.emit(Ret);
++    Definition::new(
++        Declaration::foreign(name),
++        Contents::Code(asm.finish_short()),
++    )
++}
+diff --git a/rattle/compiler/backend/abi/ffi/foreign/src/lib.rt b/rattle/compiler/backend/abi/ffi/foreign/src/lib.rt
+index 385737e21..ab4420e5a 100644
+--- a/rattle/compiler/backend/abi/ffi/foreign/src/lib.rt
++++ b/rattle/compiler/backend/abi/ffi/foreign/src/lib.rt
+@@ -12,6 +12,7 @@
+ 
+ mod c;
+ mod crossing;
++mod linux;
+ mod rust;
+ mod shims;
+ 
+@@ -26,6 +27,7 @@ ghost { from RattleLemmas.Text use codes };
+ use base::Name;
+ pub use crossing::{Crossing, Role};
+ use limits::Limit;
++pub use linux::{LINUX, system_call};
+ pub use shims::{are_shims, write_shims};
+ use types::{Implementation, Item, ItemKind, Items};
+ 
+diff --git a/rattle/compiler/backend/abi/ffi/foreign/src/linux.rt b/rattle/compiler/backend/abi/ffi/foreign/src/linux.rt
+new file mode 100644
+index 000000000..50ea8c85b
+--- /dev/null
++++ b/rattle/compiler/backend/abi/ffi/foreign/src/linux.rt
+@@ -0,0 +1,364 @@
++// SPDX-License-Identifier: Apache-2.0
++
++//! The system calls that a program can import with no foreign code, since the link itself makes them.
++
++/// What an import's `link_name` starts with if it names one. No function of C's has a dot in its name.
++pub const LINUX: &str = "linux.";
++
++/// The number that x86-64 has for the call that a `link_name` such as `linux.fork` names.
++#[total]
++pub fn system_call(link_name: &str) -> Option<u16> {
++    let name = link_name.strip_prefix(LINUX)?;
++    Some(CALLS.iter().find(|it| it.0 == name)?.1)
++}
++
++/// Every call that Linux has on x86-64, but for those that would break what the runtime relies on:
++///
++/// - It maps all memory itself, and nothing else changes what is mapped, or fills or discards a page. So
++///   there is no `mmap`, `munmap`, `mremap`, `mprotect`, `brk`, `madvise`, `process_madvise`, `mseal`,
++///   `remap_file_pages`, `shmat`, `shmdt`, `userfaultfd`, `map_shadow_stack` or `pkey_mprotect`, nor the
++///   other two calls for such keys.
++/// - It starts and ends each thread but the first, so there is no `clone`, `clone3` or `exit`, nor
++///   `set_tid_address`, `set_robust_list` or `rseq`, which libc makes for its own. And `vfork` returns
++///   twice on one stack.
++/// - libc finds thread locals through `fs`, so there is no `arch_prctl` or `modify_ldt`.
++/// - No signal has a handler, so there is no `sigaltstack` or `rt_sigreturn`, and `rt_sigaction` may only
++///   ignore a signal or give it back its default. `restart_syscall` is for Linux itself.
++const CALLS: &[(&str, u16)] = &[
++    ("read", 0),
++    ("write", 1),
++    ("open", 2),
++    ("close", 3),
++    ("stat", 4),
++    ("fstat", 5),
++    ("lstat", 6),
++    ("poll", 7),
++    ("lseek", 8),
++    ("rt_sigaction", 13),
++    ("rt_sigprocmask", 14),
++    ("ioctl", 16),
++    ("pread64", 17),
++    ("pwrite64", 18),
++    ("readv", 19),
++    ("writev", 20),
++    ("access", 21),
++    ("pipe", 22),
++    ("select", 23),
++    ("sched_yield", 24),
++    ("msync", 26),
++    ("mincore", 27),
++    ("shmget", 29),
++    ("shmctl", 31),
++    ("dup", 32),
++    ("dup2", 33),
++    ("pause", 34),
++    ("nanosleep", 35),
++    ("getitimer", 36),
++    ("alarm", 37),
++    ("setitimer", 38),
++    ("getpid", 39),
++    ("sendfile", 40),
++    ("socket", 41),
++    ("connect", 42),
++    ("accept", 43),
++    ("sendto", 44),
++    ("recvfrom", 45),
++    ("sendmsg", 46),
++    ("recvmsg", 47),
++    ("shutdown", 48),
++    ("bind", 49),
++    ("listen", 50),
++    ("getsockname", 51),
++    ("getpeername", 52),
++    ("socketpair", 53),
++    ("setsockopt", 54),
++    ("getsockopt", 55),
++    ("fork", 57),
++    ("execve", 59),
++    ("wait4", 61),
++    ("kill", 62),
++    ("uname", 63),
++    ("semget", 64),
++    ("semop", 65),
++    ("semctl", 66),
++    ("msgget", 68),
++    ("msgsnd", 69),
++    ("msgrcv", 70),
++    ("msgctl", 71),
++    ("fcntl", 72),
++    ("flock", 73),
++    ("fsync", 74),
++    ("fdatasync", 75),
++    ("truncate", 76),
++    ("ftruncate", 77),
++    ("getdents", 78),
++    ("getcwd", 79),
++    ("chdir", 80),
++    ("fchdir", 81),
++    ("rename", 82),
++    ("mkdir", 83),
++    ("rmdir", 84),
++    ("creat", 85),
++    ("link", 86),
++    ("unlink", 87),
++    ("symlink", 88),
++    ("readlink", 89),
++    ("chmod", 90),
++    ("fchmod", 91),
++    ("chown", 92),
++    ("fchown", 93),
++    ("lchown", 94),
++    ("umask", 95),
++    ("gettimeofday", 96),
++    ("getrlimit", 97),
++    ("getrusage", 98),
++    ("sysinfo", 99),
++    ("times", 100),
++    ("ptrace", 101),
++    ("getuid", 102),
++    ("syslog", 103),
++    ("getgid", 104),
++    ("setuid", 105),
++    ("setgid", 106),
++    ("geteuid", 107),
++    ("getegid", 108),
++    ("setpgid", 109),
++    ("getppid", 110),
++    ("getpgrp", 111),
++    ("setsid", 112),
++    ("setreuid", 113),
++    ("setregid", 114),
++    ("getgroups", 115),
++    ("setgroups", 116),
++    ("setresuid", 117),
++    ("getresuid", 118),
++    ("setresgid", 119),
++    ("getresgid", 120),
++    ("getpgid", 121),
++    ("setfsuid", 122),
++    ("setfsgid", 123),
++    ("getsid", 124),
++    ("capget", 125),
++    ("capset", 126),
++    ("rt_sigpending", 127),
++    ("rt_sigtimedwait", 128),
++    ("rt_sigqueueinfo", 129),
++    ("rt_sigsuspend", 130),
++    ("utime", 132),
++    ("mknod", 133),
++    ("personality", 135),
++    ("ustat", 136),
++    ("statfs", 137),
++    ("fstatfs", 138),
++    ("sysfs", 139),
++    ("getpriority", 140),
++    ("setpriority", 141),
++    ("sched_setparam", 142),
++    ("sched_getparam", 143),
++    ("sched_setscheduler", 144),
++    ("sched_getscheduler", 145),
++    ("sched_get_priority_max", 146),
++    ("sched_get_priority_min", 147),
++    ("sched_rr_get_interval", 148),
++    ("mlock", 149),
++    ("munlock", 150),
++    ("mlockall", 151),
++    ("munlockall", 152),
++    ("vhangup", 153),
++    ("pivot_root", 155),
++    ("prctl", 157),
++    ("adjtimex", 159),
++    ("setrlimit", 160),
++    ("chroot", 161),
++    ("sync", 162),
++    ("acct", 163),
++    ("settimeofday", 164),
++    ("mount", 165),
++    ("umount2", 166),
++    ("swapon", 167),
++    ("swapoff", 168),
++    ("reboot", 169),
++    ("sethostname", 170),
++    ("setdomainname", 171),
++    ("iopl", 172),
++    ("ioperm", 173),
++    ("init_module", 175),
++    ("delete_module", 176),
++    ("quotactl", 179),
++    ("gettid", 186),
++    ("readahead", 187),
++    ("setxattr", 188),
++    ("lsetxattr", 189),
++    ("fsetxattr", 190),
++    ("getxattr", 191),
++    ("lgetxattr", 192),
++    ("fgetxattr", 193),
++    ("listxattr", 194),
++    ("llistxattr", 195),
++    ("flistxattr", 196),
++    ("removexattr", 197),
++    ("lremovexattr", 198),
++    ("fremovexattr", 199),
++    ("tkill", 200),
++    ("time", 201),
++    ("futex", 202),
++    ("sched_setaffinity", 203),
++    ("sched_getaffinity", 204),
++    ("io_setup", 206),
++    ("io_destroy", 207),
++    ("io_getevents", 208),
++    ("io_submit", 209),
++    ("io_cancel", 210),
++    ("epoll_create", 213),
++    ("getdents64", 217),
++    ("semtimedop", 220),
++    ("fadvise64", 221),
++    ("timer_create", 222),
++    ("timer_settime", 223),
++    ("timer_gettime", 224),
++    ("timer_getoverrun", 225),
++    ("timer_delete", 226),
++    ("clock_settime", 227),
++    ("clock_gettime", 228),
++    ("clock_getres", 229),
++    ("clock_nanosleep", 230),
++    ("exit_group", 231),
++    ("epoll_wait", 232),
++    ("epoll_ctl", 233),
++    ("tgkill", 234),
++    ("utimes", 235),
++    ("mbind", 237),
++    ("set_mempolicy", 238),
++    ("get_mempolicy", 239),
++    ("mq_open", 240),
++    ("mq_unlink", 241),
++    ("mq_timedsend", 242),
++    ("mq_timedreceive", 243),
++    ("mq_notify", 244),
++    ("mq_getsetattr", 245),
++    ("kexec_load", 246),
++    ("waitid", 247),
++    ("add_key", 248),
++    ("request_key", 249),
++    ("keyctl", 250),
++    ("ioprio_set", 251),
++    ("ioprio_get", 252),
++    ("inotify_init", 253),
++    ("inotify_add_watch", 254),
++    ("inotify_rm_watch", 255),
++    ("migrate_pages", 256),
++    ("openat", 257),
++    ("mkdirat", 258),
++    ("mknodat", 259),
++    ("fchownat", 260),
++    ("futimesat", 261),
++    ("newfstatat", 262),
++    ("unlinkat", 263),
++    ("renameat", 264),
++    ("linkat", 265),
++    ("symlinkat", 266),
++    ("readlinkat", 267),
++    ("fchmodat", 268),
++    ("faccessat", 269),
++    ("pselect6", 270),
++    ("ppoll", 271),
++    ("unshare", 272),
++    ("get_robust_list", 274),
++    ("splice", 275),
++    ("tee", 276),
++    ("sync_file_range", 277),
++    ("vmsplice", 278),
++    ("move_pages", 279),
++    ("utimensat", 280),
++    ("epoll_pwait", 281),
++    ("signalfd", 282),
++    ("timerfd_create", 283),
++    ("eventfd", 284),
++    ("fallocate", 285),
++    ("timerfd_settime", 286),
++    ("timerfd_gettime", 287),
++    ("accept4", 288),
++    ("signalfd4", 289),
++    ("eventfd2", 290),
++    ("epoll_create1", 291),
++    ("dup3", 292),
++    ("pipe2", 293),
++    ("inotify_init1", 294),
++    ("preadv", 295),
++    ("pwritev", 296),
++    ("rt_tgsigqueueinfo", 297),
++    ("perf_event_open", 298),
++    ("recvmmsg", 299),
++    ("fanotify_init", 300),
++    ("fanotify_mark", 301),
++    ("prlimit64", 302),
++    ("name_to_handle_at", 303),
++    ("open_by_handle_at", 304),
++    ("clock_adjtime", 305),
++    ("syncfs", 306),
++    ("sendmmsg", 307),
++    ("setns", 308),
++    ("getcpu", 309),
++    ("process_vm_readv", 310),
++    ("process_vm_writev", 311),
++    ("kcmp", 312),
++    ("finit_module", 313),
++    ("sched_setattr", 314),
++    ("sched_getattr", 315),
++    ("renameat2", 316),
++    ("seccomp", 317),
++    ("getrandom", 318),
++    ("memfd_create", 319),
++    ("kexec_file_load", 320),
++    ("bpf", 321),
++    ("execveat", 322),
++    ("membarrier", 324),
++    ("mlock2", 325),
++    ("copy_file_range", 326),
++    ("preadv2", 327),
++    ("pwritev2", 328),
++    ("statx", 332),
++    ("io_pgetevents", 333),
++    ("pidfd_send_signal", 424),
++    ("io_uring_setup", 425),
++    ("io_uring_enter", 426),
++    ("io_uring_register", 427),
++    ("open_tree", 428),
++    ("move_mount", 429),
++    ("fsopen", 430),
++    ("fsconfig", 431),
++    ("fsmount", 432),
++    ("fspick", 433),
++    ("pidfd_open", 434),
++    ("close_range", 436),
++    ("openat2", 437),
++    ("pidfd_getfd", 438),
++    ("faccessat2", 439),
++    ("epoll_pwait2", 441),
++    ("mount_setattr", 442),
++    ("quotactl_fd", 443),
++    ("landlock_create_ruleset", 444),
++    ("landlock_add_rule", 445),
++    ("landlock_restrict_self", 446),
++    ("memfd_secret", 447),
++    ("process_mrelease", 448),
++    ("futex_waitv", 449),
++    ("set_mempolicy_home_node", 450),
++    ("cachestat", 451),
++    ("fchmodat2", 452),
++    ("futex_wake", 454),
++    ("futex_wait", 455),
++    ("futex_requeue", 456),
++    ("statmount", 457),
++    ("listmount", 458),
++    ("lsm_get_self_attr", 459),
++    ("lsm_set_self_attr", 460),
++    ("lsm_list_modules", 461),
++    ("setxattrat", 463),
++    ("getxattrat", 464),
++    ("listxattrat", 465),
++    ("removexattrat", 466),
++    ("open_tree_attr", 467),
++    ("file_getattr", 468),
++    ("file_setattr", 469),
++];
+diff --git a/rattle/compiler/backend/abi/ffi/hosted/BUILD.bazel b/rattle/compiler/backend/abi/ffi/hosted/BUILD.bazel
+index f77ec7089..82929ceb0 100644
+--- a/rattle/compiler/backend/abi/ffi/hosted/BUILD.bazel
++++ b/rattle/compiler/backend/abi/ffi/hosted/BUILD.bazel
+@@ -12,6 +12,7 @@ rattle_library(
+     threads = 8,
+     deps = [
+         "//compiler/backend/abi/ffi/adapters",
++        "//compiler/backend/abi/ffi/foreign",
+         "//compiler/backend/object",
+         "//compiler/backend/runtime",
+         "//compiler/backend/x86/assembler",
+diff --git a/rattle/compiler/backend/abi/ffi/hosted/src/boundary.rt b/rattle/compiler/backend/abi/ffi/hosted/src/boundary.rt
+index 0329d5b5c..28fea8934 100644
+--- a/rattle/compiler/backend/abi/ffi/hosted/src/boundary.rt
++++ b/rattle/compiler/backend/abi/ffi/hosted/src/boundary.rt
+@@ -29,6 +29,7 @@ pub enum ExportError {
+ /// What some objects import and export.
+ #[derive(Drop)]
+ pub struct Boundary {
++    /// The image has to supply these, but for the system calls among them.
+     pub(crate) imports: Vec<Name>,
+     /// Each comes with the function that C enters it by.
+     pub(crate) exports: Vec<(Name, ItemId)>,
+diff --git a/rattle/compiler/backend/abi/ffi/hosted/src/image.rt b/rattle/compiler/backend/abi/ffi/hosted/src/image.rt
+index 89a6cc782..878644a33 100644
+--- a/rattle/compiler/backend/abi/ffi/hosted/src/image.rt
++++ b/rattle/compiler/backend/abi/ffi/hosted/src/image.rt
+@@ -72,14 +72,15 @@ impl Image {
+     }
+ 
+     /// Returns an object with a jump into the image for each import, and one for the image to reach
+-    /// each export by. `objects` have their adapters. The largest alignment of an item in them
+-    /// fixes where [`Image::join`] puts the program.
++    /// each export by. An imported system call is there itself. `objects` have their adapters. The
++    /// largest alignment of an item in them fixes where [`Image::join`] puts the program.
+     pub fn stubs(&mut self, boundary: &Boundary, objects: &[Object]) -> Result<Object, Error> {
+         self.check_imports(boundary)?;
+         self.check_exports(boundary)?;
+         self.align = largest_alignment(objects);
+ 
+         let mut definitions = self.all_stubs().ok_or(Error::Malformed)?;
++        definitions.append(&mut adapters::system_calls(&boundary.imports));
+         for (name, entry) in &boundary.exports {
+             definitions.push(routines::export(name.as_str(), *entry));
+         }
+@@ -97,7 +98,7 @@ impl Image {
+             defined.insert(entry.name.as_str());
+         }
+         for name in &boundary.imports {
+-            if !defined.contains(&name.as_str()) {
++            if !defined.contains(&name.as_str()) && foreign::system_call(name.as_str()).is_none() {
+                 return Err(Error::Lacks(name.clone()));
+             }
+         }
+diff --git a/rattle/compiler/backend/abi/ffi/hosted/src/table.rt b/rattle/compiler/backend/abi/ffi/hosted/src/table.rt
+index 5679749d5..d077b6b2c 100644
+--- a/rattle/compiler/backend/abi/ffi/hosted/src/table.rt
++++ b/rattle/compiler/backend/abi/ffi/hosted/src/table.rt
+@@ -64,7 +64,9 @@ pub fn imports(boundary: &Boundary) -> Vec<u8> {
+         names.insert(function);
+     }
+     for import in &boundary.imports {
+-        names.insert(import.as_str());
++        if foreign::system_call(import.as_str()).is_none() {
++            names.insert(import.as_str());
++        }
+     }
+     for (export, _) in &boundary.exports {
+         names.insert(export.as_str());
+diff --git a/rattle/compiler/cli/rattle/BUILD.bazel b/rattle/compiler/cli/rattle/BUILD.bazel
+index 8054afaac..35640de4e 100644
+--- a/rattle/compiler/cli/rattle/BUILD.bazel
++++ b/rattle/compiler/cli/rattle/BUILD.bazel
+@@ -21,6 +21,7 @@ rattle_binary(
+     deps = [
+         "//compiler/antt",
+         "//compiler/backend/abi/ffi/adapters",
++        "//compiler/backend/abi/ffi/foreign",
+         "//compiler/backend/abi/ffi/hosted",
+         "//compiler/backend/abi/layout",
+         "//compiler/backend/bodies:mir_library",
+diff --git a/rattle/compiler/cli/rattle/src/build.rt b/rattle/compiler/cli/rattle/src/build.rt
+index e49ac1598..43466c1b7 100644
+--- a/rattle/compiler/cli/rattle/src/build.rt
++++ b/rattle/compiler/cli/rattle/src/build.rt
+@@ -19,7 +19,7 @@ mod specialized;
+ mod stamp;
+ mod whole;
+ 
+-use crate::{bodies, config};
++use crate::{bodies, config, foreign};
+ use backend::Generator;
+ use base::ItemId;
+ use cli::arguments::Arguments;
+@@ -112,7 +112,8 @@ fn specialize(
+ ) -> Result<Object, String> {
+     let (name, limits) = (arguments.crate_name, arguments.limits);
+     let (own, below) = build.shelve_and_read(pool)?;
+-    let (imported, afterward) = (stored::imported_items(&build.objects), Afterward::Exits);
++    let (mut imported, afterward) = (stored::imported_items(&build.objects), Afterward::Exits);
++    imported.extend(foreign::types_of_imports(&build.bodies));
+     match objects::compile_shelved(name, imported, own, &below, policy, limits, afterward, pool) {
+         Ok(compiled) => bodies::noted(compiled, arguments.wants_notes()),
+         Err(error) => Err(format!("error: {}", messages::build_error(&error, "main"))),
+diff --git a/rattle/compiler/cli/rattle/src/build/executable.rt b/rattle/compiler/cli/rattle/src/build/executable.rt
+index ad1cad6bf..b960b5dda 100644
+--- a/rattle/compiler/cli/rattle/src/build/executable.rt
++++ b/rattle/compiler/cli/rattle/src/build/executable.rt
+@@ -22,7 +22,7 @@ pub struct Executable {
+     partial: String,
+     /// What the last link left.
+     last: Option<(Program, Stamp)>,
+-    /// None of these needs an image.
++    /// None of these imports a foreign function.
+     standalone: Seen,
+ }
+ 
+@@ -57,7 +57,7 @@ impl Executable {
+         arguments: &Arguments<'_>,
+         pool: &Pool,
+     ) -> Result<(), String> {
+-        self.check_needs_no_image(&objects)?;
++        self.check_imports_nothing(&objects)?;
+ 
+         let mut program = match self.take_patchable() {
+             Some(program) => program,
+@@ -81,9 +81,9 @@ impl Executable {
+     }
+ 
+     #[never_panics]
+-    fn check_needs_no_image(&mut self, objects: &[Arc<Object>]) -> Result<(), String> {
++    fn check_imports_nothing(&mut self, objects: &[Arc<Object>]) -> Result<(), String> {
+         let added = Object::from_batches(self.standalone.take_new(objects), Vec::new());
+-        let outcome = steps::check_needs_no_image(&[added]);
++        let outcome = steps::check_imports_nothing(&[added]);
+ 
+         if outcome.is_err() {
+             self.standalone = Seen::new();
+diff --git a/rattle/compiler/cli/rattle/src/foreign.rt b/rattle/compiler/cli/rattle/src/foreign.rt
+index bdcb780e7..f307fa20f 100644
+--- a/rattle/compiler/cli/rattle/src/foreign.rt
++++ b/rattle/compiler/cli/rattle/src/foreign.rt
+@@ -1,11 +1,14 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-//! Foreign functions, for the steps that can't call them.
++//! Foreign functions, for the steps that can't call them, and the types of system calls.
+ 
+-use base::Name;
++use base::{ItemId, Name};
+ use cli::messages;
+-use codegen::{BuildError, Unit};
++use codegen::{BuildError, Unit, pointed};
++use foreign::{Crossing, Role};
++use mir::{Constant, Declaration};
++use mir_library::{Bodies, Declared};
+ use std::collections::HashSet;
+ 
+ /// Refuses an item that has a foreign function's id, since a call of that function would run it.
+@@ -34,3 +37,34 @@ pub fn check_ids(unit: &Unit, foreign: &[Name]) -> Result<(), String> {
+     }
+     Ok(())
+ }
++
++/// The types that the link needs for the imports' adapters, though perhaps no code does.
++#[never_panics]
++pub fn types_of_imports(crates: &[Bodies]) -> Vec<ItemId> {
++    let mut types = Vec::new();
++    'crates: for bodies in crates {
++        if bodies.foreign().is_empty() {
++            continue;
++        }
++        'declarations: for declared in bodies.declarations() {
++            if let Some(crossing) = crossing_in(declared)
++                && let Role::Import = crossing.role()
++            {
++                pointed::add_heads(crossing.header().get().generics.terms, &mut types);
++            }
++        }
++    }
++    types
++}
++
++#[never_panics]
++fn crossing_in(declared: &Declared) -> Option<Crossing> {
++    if let Declaration::Static(it) = declared.declaration.get()
++        && let Constant::Aggregate(_, _, fields) = &it.initial
++        && let Some(bytes) = fields.as_bytes()
++        && Crossing::is_in(declared.id, bytes)
++    {
++        return Crossing::from_bytes(bytes);
++    }
++    None
++}
+diff --git a/rattle/compiler/cli/specs/Allows.antt b/rattle/compiler/cli/specs/Allows.antt
+index 84d5e9e04..54e40c881 100644
+--- a/rattle/compiler/cli/specs/Allows.antt
++++ b/rattle/compiler/cli/specs/Allows.antt
+@@ -73,7 +73,9 @@ allowances = [
+   ("steps::Decoding::impl-Clone::clone", no_more),
+   ("steps::add_layouts", allocations),
+   ("steps::boundary_of", allocations),
++  ("steps::check_adapted", allocations),
+   ("steps::check_ids", allocations),
++  ("steps::check_imports_nothing", allocations),
+   ("steps::check_layouts", allocations),
+   ("steps::check_name", allocations),
+   ("steps::check_needs_no_image", allocations),
+diff --git a/rattle/compiler/cli/src/messages.rt b/rattle/compiler/cli/src/messages.rt
+index ae1ea5861..777708c4f 100644
+--- a/rattle/compiler/cli/src/messages.rt
++++ b/rattle/compiler/cli/src/messages.rt
+@@ -121,6 +121,10 @@ pub fn needs_image(function: &str) -> String {
+     format!("the program calls foreign code through `{function}`, so it needs an `--image`")
+ }
+ 
++pub fn needs_whole_link(function: &str) -> String {
++    format!("an incremental build can't make the system call `{function}`, so build without `--incremental` or `--watch`")
++}
++
+ pub fn adapter_error(error: &adapters::Error) -> String {
+     format!(
+         "a value that `{}` passes to or from foreign code is too large",
+diff --git a/rattle/compiler/cli/src/steps.rt b/rattle/compiler/cli/src/steps.rt
+index 732940513..c9405a55a 100644
+--- a/rattle/compiler/cli/src/steps.rt
++++ b/rattle/compiler/cli/src/steps.rt
+@@ -238,7 +238,7 @@ pub fn check_versions(objects: &[Versions]) -> Result<(), String> {
+     )
+ }
+ 
+-/// Loads only the code that stays, unless the program has an image.
++/// Loads only the code that stays, unless the program has an image or imports system calls.
+ #[unconfined]
+ pub fn link_inputs(
+     arguments: &Arguments<'_>,
+@@ -248,11 +248,19 @@ pub fn link_inputs(
+     if let Some(path) = arguments.image {
+         return link_hosted(arguments, path, stored::load_whole(inputs, pool)?, pool);
+     }
+-    check_needs_no_image(&stored::load_crossings(&inputs, pool)?)?;
++    let crossings = stored::load_crossings(&inputs, pool)?;
++    check_needs_no_image(&crossings)?;
+ 
+     let main = ItemId::root(arguments.crate_name).child("main");
+-    let needed = stored::load_reached(&inputs, main, pool)?;
+-    parallel::leave(pool, inputs);
++    let needed = if adapters::imported_names(&crossings).is_empty() {
++        let needed = stored::load_reached(&inputs, main, pool)?;
++        parallel::leave(pool, inputs);
++        needed
++    } else {
++        let objects = stored::load_whole(inputs, pool)?;
++        let adapted = adapters::add_standalone(objects, arguments.limits);
++        pruned(check_adapted(adapted)?, vec![main], pool)
++    };
+ 
+     let (limits, config) = (arguments.limits, arguments.runtime());
+     let program = codegen::link_program(needed, arguments.crate_name, limits, config, pool).map_err(
+@@ -271,6 +279,19 @@ pub fn check_needs_no_image(objects: &[Object]) -> Result<(), String> {
+     }
+ }
+ 
++/// An incremental build links no adapters, and even a system call needs one.
++pub fn check_imports_nothing(objects: &[Object]) -> Result<(), String> {
++    check_needs_no_image(objects)?;
++    match adapters::imported_names(objects).first() {
++        Some(it) => Err(format!("error: {}", messages::needs_whole_link(it.as_str()))),
++        None => Ok(()),
++    }
++}
++
++fn check_adapted(outcome: Result<Vec<Object>, adapters::Error>) -> Result<Vec<Object>, String> {
++    outcome.map_err(|error| format!("error: {}", messages::adapter_error(&error)))
++}
++
+ #[unconfined]
+ fn link_hosted(
+     arguments: &Arguments<'_>,
+@@ -280,9 +301,7 @@ fn link_hosted(
+ ) -> Result<(), String> {
+     let mut image = Image::new(disk::read(path)?).map_err(|error| image_error(path, &error))?;
+     let boundary = boundary_of(arguments, &objects)?;
+-    let objects = adapters::add(objects, arguments.limits).map_err(
+-        |error| format!("error: {}", messages::adapter_error(&error)),
+-    )?;
++    let objects = check_adapted(adapters::add(objects, arguments.limits))?;
+     let mut needed = pruned(objects, boundary.roots(), pool);
+     let stubs = image
+         .stubs(&boundary, &needed)
+diff --git a/rattle/compiler/resolve/src/collect/foreign.rt b/rattle/compiler/resolve/src/collect/foreign.rt
+index e8595c624..225cc23a6 100644
+--- a/rattle/compiler/resolve/src/collect/foreign.rt
++++ b/rattle/compiler/resolve/src/collect/foreign.rt
+@@ -295,10 +295,13 @@ pub(crate) fn check_marks(attributes: Attributes<'_>) -> Outcome<()> {
+ fn link_name<'s>(attributes: Attributes<'s>, name: Ident<'s>) -> Outcome<Name> {
+     check_only(attributes, Some("link_name"), Kind::Function)?;
+     let symbol = string(attributes, "link_name")?.unwrap_or(name.bare());
+-    if !is_identifier(symbol) {
+-        return Err((name.span(), Error::MalformedAttribute));
++    if is_identifier(symbol) || foreign::system_call(symbol).is_some() {
++        Ok(Name::new(symbol))
++    } else if symbol.starts_with(foreign::LINUX) {
++        Err((name.span(), Error::Foreign(ForeignError::UnknownCall)))
++    } else {
++        Err((name.span(), Error::MalformedAttribute))
+     }
+-    Ok(Name::new(symbol))
+ }
+ 
+ fn path_below<'s>(
+diff --git a/rattle/compiler/resolve/src/error.rt b/rattle/compiler/resolve/src/error.rt
+index 7c28a16d9..097c579de 100644
+--- a/rattle/compiler/resolve/src/error.rt
++++ b/rattle/compiler/resolve/src/error.rt
+@@ -186,6 +186,7 @@ pub enum ForeignError {
+     AssumedOutsideUnsafe,
+     InvalidMarker,
+     CannotCross,
++    UnknownCall,
+ }
+ 
+ /// In an impl's header or name.
+@@ -518,6 +519,8 @@ impl ForeignError {
+             ForeignError::InvalidMarker =>
+                 "a foreign type can only be declared `Drop`, `Send` and `Sync`, once each",
+             ForeignError::CannotCross => "foreign code can't take or return this type",
++            ForeignError::UnknownCall =>
++                "this `link_name` isn't a system call, or is one that would break what the runtime relies on",
+         }
+     }
+ }
+diff --git a/rattle/library/std/README.md b/rattle/library/std/README.md
+index 34aa3ad0a..652939c0e 100644
+--- a/rattle/library/std/README.md
++++ b/rattle/library/std/README.md
+@@ -119,7 +119,7 @@ No contract rules out:
+ - Clocks, `sleep`, sockets, `process::id` and `process::exit` need an unconfined function, and so does dropping a socket or an `OwnedFd`. A claim allows only the clocks, and one on files doesn't allow `thread::available_parallelism`. `specs/Allows.antt` lists the calls of all but those two of `process`, so they work under a limit. A socket writes by `sendto`, so a limit that allows that also allows `send_to` any address. `now`, `elapsed` and `sleep` panic if Linux refuses the call, so a program that never panics uses `Instant::try_now`, `SystemTime::try_elapsed` and `try_sleep`. The tests that run a socket are tagged `needs_loopback`, and run only when named.
+ - `signal::Signals` has seven signals. Nothing unblocks them, and `new` fails once a thread has been started. A function with `io` clauses has to `close` one, as `library/std/tests/system/signals` does, or keep it in a `ManuallyDrop`, and a claim on files allows none of its calls.
+ - A host's name is looked up in `/etc/hosts`, and then by asking the servers in `/etc/resolv.conf`. The look-up fails if either file is there and can't be read, but `localhost` needs no right to read them. Nothing reads `nsswitch.conf`, and a server's IPv4 addresses come first. `net::dns` has the resolver and its messages, for a program that chooses its own servers.
+-- There is no `Command`, since the logic doesn't allow its calls.
++- There is no `Command`, since the logic doesn't allow its calls. A crate can [import them](../../compiler/backend/abi/ffi/README.md#system-calls), with contracts that no proof covers.
+ 
+ ### Threads and locks
+ 
+diff --git a/rattle/tests/errors/foreign/system_calls.rt b/rattle/tests/errors/foreign/system_calls.rt
+new file mode 100644
+index 000000000..32830b9d0
+--- /dev/null
++++ b/rattle/tests/errors/foreign/system_calls.rt
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: Apache-2.0
++
++unsafe extern "C" {
++    #[link_name = "linux.fork"]
++    safe fn fork() -> isize;
++
++    #[link_name = "linux.vfork"]
++    fn returns_twice() -> isize;
++
++    #[link_name = "linux."]
++    fn nameless() -> isize;
++
++    #[link_name = "darwin.fork"]
++    fn elsewhere() -> isize;
++}
+diff --git a/rattle/tests/errors/foreign/system_calls.stderr b/rattle/tests/errors/foreign/system_calls.stderr
+new file mode 100644
+index 000000000..9d334ac83
+--- /dev/null
++++ b/rattle/tests/errors/foreign/system_calls.stderr
+@@ -0,0 +1,19 @@
++error: this `link_name` isn't a system call, or is one that would break what the runtime relies on
++ --> system_calls.rt:8:8
++  |
++8 |     fn returns_twice() -> isize;
++  |        ^^^^^^^^^^^^^
++
++error: this `link_name` isn't a system call, or is one that would break what the runtime relies on
++  --> system_calls.rt:11:8
++   |
++11 |     fn nameless() -> isize;
++   |        ^^^^^^^^
++
++error: this attribute has the wrong form
++  --> system_calls.rt:14:8
++   |
++14 |     fn elsewhere() -> isize;
++   |        ^^^^^^^^^
++
++found 3 errors
+diff --git a/rattle/tests/ffi/processes/BUILD.bazel b/rattle/tests/ffi/processes/BUILD.bazel
+new file mode 100644
+index 000000000..78c221f87
+--- /dev/null
++++ b/rattle/tests/ffi/processes/BUILD.bazel
+@@ -0,0 +1,18 @@
++# SPDX-License-Identifier: Apache-2.0
++
++load("//tests:defs.bzl", "program_test")
++
++# The first is linked with no image, and libc starts the second.
++[
++    program_test(
++        name = name,
++        interpret = False,
++        proved = False,
++        deps = ["//library/std"],
++        **options
++    )
++    for name, options in [
++        ("processes", {}),
++        ("hosted_processes", {"cc_deps": []}),
++    ]
++]
+diff --git a/rattle/tests/ffi/processes/src/main.rt b/rattle/tests/ffi/processes/src/main.rt
+new file mode 100644
+index 000000000..b44285257
+--- /dev/null
++++ b/rattle/tests/ffi/processes/src/main.rt
+@@ -0,0 +1,236 @@
++// SPDX-License-Identifier: Apache-2.0
++
++//! Starts programs by the system calls that the link makes. It exits with the number of the first check
++//! that fails.
++
++#![dialect(Rust)]
++
++use std::ffi::c_int;
++use std::fs::{File, OpenOptions};
++use std::io::{self, Read};
++use std::os::fd::AsRawFd;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Mutex};
++use std::thread;
++
++const NULL: *const u8 = 0 as *const u8;
++
++const O_RDWR: c_int = 2;
++const O_NOCTTY: c_int = 0x100;
++
++const SIGKILL: c_int = 9;
++const SIGPIPE: c_int = 13;
++
++/// The kernel's `struct sigaction`, which isn't C's: a handler, flags, a restorer and a mask. This one gives
++/// a signal back its default.
++const DEFAULT: [u64; 4] = [0; 4];
++
++const TIOCSCTTY: u32 = 0x540e;
++const TIOCSWINSZ: u32 = 0x5414;
++const TIOCGPTN: u32 = 0x8004_5430;
++const TIOCSPTLCK: u32 = 0x4004_5431;
++
++unsafe extern "C" {
++    #[link_name = "linux.fork"]
++    safe fn fork() -> isize;
++
++    #[link_name = "linux.setsid"]
++    safe fn setsid() -> isize;
++
++    #[link_name = "linux.open"]
++    fn open(path: *const u8, flags: c_int, mode: u32) -> isize;
++
++    #[link_name = "linux.dup2"]
++    fn dup2(from: c_int, to: c_int) -> isize;
++
++    #[link_name = "linux.rt_sigaction"]
++    fn set_action(signal: c_int, new: &[u64; 4], old: *mut u8, set_size: usize) -> isize;
++
++    #[link_name = "linux.execve"]
++    fn execve(path: *const u8, words: *const *const u8, variables: *const *const u8) -> isize;
++
++    #[link_name = "linux.exit_group"]
++    safe fn exit_group(status: c_int) -> !;
++
++    #[link_name = "linux.wait4"]
++    fn wait4(child: c_int, status: &mut c_int, options: c_int, usage: *mut u8) -> isize;
++
++    #[link_name = "linux.kill"]
++    fn kill(process: c_int, signal: c_int) -> isize;
++
++    #[link_name = "linux.ioctl"]
++    fn control(terminal: c_int, request: u32, argument: usize) -> isize;
++
++    #[link_name = "linux.ioctl"]
++    fn control_number(terminal: c_int, request: u32, number: &mut c_int) -> isize;
++
++    #[link_name = "linux.ioctl"]
++    fn control_size(terminal: c_int, request: u32, size: &[u16; 4]) -> isize;
++}
++
++/// Where a new process reads and writes.
++enum Streams<'a> {
++    Pipe(&'a io::PipeWriter),
++    Terminal(&'a str),
++}
++
++/// Runs this command in a session of its own. All that it needs is made before the `fork`. After that the
++/// child only makes system calls, since another thread may have held a lock or been in the allocator.
++fn start(command: &[&str], streams: &Streams<'_>) -> c_int {
++    let words: Vec<String> = command.iter().map(|it| format!("{it}\0")).collect();
++    let mut pointers: Vec<*const u8> = words.iter().map(|it| it.as_ptr()).collect();
++    pointers.push(NULL);
++    let (pipe, terminal) = match streams {
++        Streams::Pipe(writer) => (writer.as_raw_fd(), String::new()),
++        Streams::Terminal(path) => (-1, format!("{path}\0")),
++    };
++
++    let child = fork() as c_int;
++    if child == 0 {
++        setsid();
++        unsafe {
++            let mut stream = pipe;
++            if stream < 0 {
++                stream = open(terminal.as_ptr(), O_RDWR | O_NOCTTY, 0) as c_int;
++                control(stream, TIOCSCTTY, 0);
++                dup2(stream, 0);
++            }
++            dup2(stream, 1);
++            dup2(stream, 2);
++            set_action(SIGPIPE, &DEFAULT, 0 as *mut u8, 8);
++            execve(pointers[0], pointers.as_ptr(), &NULL);
++        }
++        exit_group(127);
++    }
++    child
++}
++
++/// Waits for this child to end. The answer is C's status: the exit code times 256, or a signal.
++fn wait(child: c_int) -> c_int {
++    let mut status = -1;
++    let ended = unsafe { wait4(child, &mut status, 0, 0 as *mut u8) };
++    if ended == child as isize { status } else { -1 }
++}
++
++/// Reads until nothing can write any more. A terminal then gives an error.
++fn read_all(mut from: impl Read) -> String {
++    let (mut all, mut part) = (Vec::new(), [0; 100]);
++    while let Ok(count) = from.read(&mut part)
++        && count > 0
++    {
++        all.extend_from_slice(&part[..count]);
++    }
++    String::from_utf8(all).unwrap()
++}
++
++/// Runs this command to its end, and returns what it wrote and its status.
++fn run(command: &[&str]) -> io::Result<(String, c_int)> {
++    let (reader, writer) = io::pipe()?;
++    let child = start(command, &Streams::Pipe(&writer));
++    drop(writer);
++    Ok((read_all(reader), wait(child)))
++}
++
++fn has_output_and_status() -> io::Result<bool> {
++    let (output, status) = run(&["/bin/sh", "-c", "echo hi; echo there >&2; exit 7"])?;
++    Ok(output == "hi\nthere\n" && status == 7 << 8)
++}
++
++fn may_not_exist() -> io::Result<bool> {
++    let (output, status) = run(&["/no/such/program"])?;
++    Ok(output == "" && status == 127 << 8)
++}
++
++fn has_default_signals() -> io::Result<bool> {
++    let (output, _) = run(&["/bin/sh", "-c", "grep SigIgn /proc/self/status"])?;
++    Ok(output == "SigIgn:\t0000000000000000\n")
++}
++
++/// The shell and what it started are in one group, and only the end of both closes the pipe.
++fn dies_with_its_group() -> io::Result<bool> {
++    let (mut reader, writer) = io::pipe()?;
++    let child = start(
++        &["/bin/sh", "-c", "sleep 1000 & echo up; wait"],
++        &Streams::Pipe(&writer),
++    );
++    drop(writer);
++    let mut first = [0; 3];
++    reader.read_exact(&mut first)?;
++
++    let answer = unsafe { kill(-child, SIGKILL) };
++    Ok(first == *b"up\n" && answer == 0 && read_all(reader) == "" && wait(child) == SIGKILL)
++}
++
++fn has_a_terminal() -> io::Result<bool> {
++    let master: File = OpenOptions::new().read(true).write(true).open("/dev/ptmx")?;
++    let (mut number, mut lock) = (-1, 0);
++    let is_ready = unsafe {
++        let descriptor = master.as_raw_fd();
++        control_number(descriptor, TIOCSPTLCK, &mut lock) == 0
++            && control_number(descriptor, TIOCGPTN, &mut number) == 0
++            && control_size(descriptor, TIOCSWINSZ, &[33, 101, 0, 0]) == 0
++    };
++
++    let path = format!("/dev/pts/{number}");
++    let command = ["/bin/sh", "-c", "tty; stty size; echo mine > /dev/tty"];
++    let child = start(&command, &Streams::Terminal(&path));
++    let output = read_all(&master);
++    Ok(is_ready && output == format!("{path}\r\n33 101\r\nmine\r\n") && wait(child) == 0)
++}
++
++/// Threads that allocate, lock and wait for each other while this one starts processes.
++fn starts_beside_threads() -> io::Result<bool> {
++    let (is_done, shared) = (
++        Arc::new(AtomicBool::new(false)),
++        Arc::new(Mutex::new(Vec::new())),
++    );
++    let threads: Vec<_> = (0..3)
++        .map(|id| {
++            let (is_done, shared) = (is_done.clone(), shared.clone());
++            thread::spawn(move || {
++                while !is_done.load(Ordering::Relaxed) {
++                    let text = format!("{id}").repeat(1000);
++                    let mut shared = shared.lock().unwrap();
++                    if shared.len() == 100 {
++                        shared.clear();
++                    }
++                    shared.push(text);
++                }
++            })
++        })
++        .collect();
++
++    let mut are_right = true;
++    for round in 0..1000 {
++        if round % 10 == 0 {
++            are_right &= run(&["/bin/sh", "-c", "exit 5"])? == (String::new(), 5 << 8);
++            continue;
++        }
++        let child = fork() as c_int;
++        if child == 0 {
++            exit_group(round % 100);
++        }
++        are_right &= wait(child) == (round % 100) << 8;
++    }
++
++    is_done.store(true, Ordering::Relaxed);
++    for thread in threads {
++        thread.join().unwrap();
++    }
++    Ok(are_right)
++}
++
++fn main() -> io::Result<()> {
++    let checks = [
++        has_output_and_status()?,
++        may_not_exist()?,
++        has_default_signals()?,
++        dies_with_its_group()?,
++        has_a_terminal()?,
++        starts_beside_threads()?,
++    ];
++    if let Some(first) = checks.iter().position(|it| !it) {
++        exit_group(first as c_int + 1);
++    }
++    Ok(())
++}
+diff --git a/rattle/tests/unproved/BUILD.bazel b/rattle/tests/unproved/BUILD.bazel
+index 94bb67ee9..94f19b6a7 100644
+--- a/rattle/tests/unproved/BUILD.bazel
++++ b/rattle/tests/unproved/BUILD.bazel
+@@ -152,6 +152,17 @@ logic_test(
+     program = "refusals.sh",
+ )
+ 
++logic_test(
++    name = "system_calls_test",
++    size = "small",
++    compiler = "//bazel:rattle",
++    data = ["//library/core:core_files"],
++    program = "system_calls.sh",
++    tags = [
++        "runs_program",
++    ],
++)
++
+ logic_test(
+     name = "stale_test",
+     compiler = "//bazel:rattle",
+diff --git a/rattle/tests/unproved/system_calls.sh b/rattle/tests/unproved/system_calls.sh
+new file mode 100755
+index 000000000..95722a905
+--- /dev/null
++++ b/rattle/tests/unproved/system_calls.sh
+@@ -0,0 +1,93 @@
++#!/bin/bash
++# SPDX-License-Identifier: Apache-2.0
++
++# Checks which links make the system calls that a program imports, and what the others say. It runs that
++# program, so it needs a sandbox.
++set -euo pipefail
++
++rattle=$(realpath -s "$RATTLE")
++core=$(realpath -s "$(dirname "$0")/../../library/core/src/lib.rt")
++mkdir -p "$1"
++cd "$1"
++
++# step STEP CRATE ARGUMENT...
++step() {
++    "$rattle" "$1" --crate-name "$2" --library-crates core --output "$2.$1" "${@:3}"
++}
++
++# refuses MESSAGE STEP CRATE ARGUMENT...
++refuses() {
++    rm -f "$3.$2"
++    ! step "${@:2}" < /dev/null > /dev/null 2> errors && grep -qF "$1" errors ||
++        { echo "$2 should say: $1"; cat errors; exit 1; }
++    [[ ! -e $3.$2 ]]
++}
++
++# returns_seven PROGRAM
++returns_seven() {
++    "./$1" && status=0 || status=$?
++    [[ $status == 7 ]] || { echo "expected 7 from $1, and found $status"; exit 1; }
++}
++
++# Its child exits with 7, and so does it. Only the adapters need the declarations of its types.
++cat > calls.rt <<'END'
++#[repr(C)] #[derive(Drop)]
++struct Child { number: Number }
++#[repr(C)] #[derive(Drop)]
++struct Number { value: isize }
++#[repr(C)] #[derive(Drop)]
++struct Status { word: u32 }
++unsafe extern "C" {
++    #[link_name = "linux.fork"]
++    safe fn fork() -> Child;
++    #[link_name = "linux.exit_group"]
++    safe fn exit(status: u32) -> !;
++    #[link_name = "linux.wait4"]
++    safe fn wait(child: isize, status: &mut Status, options: u32, usage: Option<&mut Status>) -> isize;
++}
++fn main() -> u8 {
++    let child = fork().number.value;
++    if child == 0 { exit(7); }
++    let mut status = Status { word: 0 };
++    wait(child, &mut status, 0, None);
++    (status.word >> 8) as u8
++}
++END
++# It has one function that is no system call.
++sed 's/^unsafe extern "C" {/& safe fn getpid() -> i32;/; s/^fn main() -> u8 {/& if getpid() == 0 { return 1; }/' \
++    calls.rt > mixed.rt
++
++step interface core "$core"
++step codegen-interface core "$core"
++step object core --baseline "$core"
++step bodies core "$core"
++step export core core.bodies
++below=(--interface core.interface --codegen-interface core.codegen-interface)
++
++for crate in calls mixed; do
++    step object $crate --baseline "${below[@]}" $crate.rt
++done
++step link calls --unproved {core,calls}.object
++returns_seven calls.link
++
++step build calls --unproved "core=$core" calls=calls.rt,core
++returns_seven calls.build
++
++# One object for both crates at O3, and then one for each.
++step bodies calls "${below[@]}" calls.rt
++step object calls -O3 --whole-program {core,calls}.bodies
++step link calls --unproved calls.object
++returns_seven calls.link
++step object core -O3 core.bodies
++step object calls -O3 calls.bodies core.export
++step link calls --unproved {core,calls}.object
++returns_seven calls.link
++
++# The message names the one that needs an image, and the image isn't asked for the others.
++refuses 'calls foreign code through `getpid`' link mixed --unproved {core,mixed}.object
++step imports mixed {core,mixed}.object
++grep -q getpid mixed.imports
++! grep -q 'linux\.' mixed.imports
++
++refuses 'system call `linux.fork`' build calls --unproved --incremental "core=$core" calls=calls.rt,core
++refuses 'object -O3 --whole-program' build calls --unproved -O3 "core=$core" calls=calls.rt,core
+-- 
+2.43.0
+

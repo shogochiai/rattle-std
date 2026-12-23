@@ -8,6 +8,23 @@ requirement in `spec/requirements.txt` has a test that a judge found to test it.
 unit `linux` declares of Linux's calls. The repository is kept by luci.rt, which measures all this before it accepts a
 change. `docs/reference.md` lists the requirements and `docs/rules.md` the rules.
 
-It needs a compiler with path dumps and with imports named `linux.CALL`, a fork of Rattle.
+## Build with it
+
+A program that uses these units needs a compiler that knows imports named `linux.CALL`.
+`compiler/linux-calls.patch` brings them to Rattle. It is made for commit `3237c1496` of
+https://github.com/anthropics/rattle, and applies there without a message: run
+`git apply PATH/compiler/linux-calls.patch` in a checkout, then build the compiler as Rattle's own guide says.
+
+The link makes the few instructions of each call itself, so a program that imports nothing else needs no C library,
+no C compiler and no image.
+
+A program names the units' sources itself, in the order of `UNITS`, and gives each only what it uses. The commands
+for one unit are `rattle mir --crate-type=lib` and the like, as Rattle's guide has them; `UNITS` has the order and
+what each unit uses.
+
+The patch has been built together with two more changes that only measuring needs: lists of all paths, and programs
+that record which of them they take. On the released commit alone it has been applied, but not built.
+
+`luci.rt` measures with those two changes. Nobody needs them to use the units.
 
 Licensed under the Apache License 2.0, see LICENSE.
