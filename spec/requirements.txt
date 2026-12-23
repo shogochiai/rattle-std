@@ -296,7 +296,8 @@ text: `encode` is section 4 of the RFC. Three bytes become four characters of si
   the alphabet A to Z, a to z, 0 to 9, + and /. One or two bytes at the end are filled up with zero bits to whole
   characters, and the text with `=` to a multiple of four. `encode_url` is section 5: - stands for + and _ for /, and
   there is no `=`, as JSON Web Tokens have it.
-tests: t_base64::the_examples_of_the_rfc, t_base64::all_short_lists_come_back
+tests: t_base64::the_examples_of_the_rfc, t_base64::all_short_lists_come_back,
+  t_base64::any_list_and_any_change
 [REQ_BASE64_DECODE]
 title: Decoding text to bytes
 text: `decode` gives the bytes for exactly those texts that `encode` makes, and None for every other text. So each
@@ -306,7 +307,7 @@ text: `decode` gives the bytes for exactly those texts that `encode` makes, and 
   as in `Zh==`. `decode_url` does the same for `encode_url`: there the length is never one more than a multiple of
   four, and no `=` is taken.
 tests: t_base64::the_examples_of_the_rfc, t_base64::all_short_lists_come_back,
-  t_base64::other_texts_are_refused
+  t_base64::other_texts_are_refused, t_base64::any_list_and_any_change
 [REQ_DATES_RFC3339]
 title: RFC 3339 moments
 text: `write` gives the moment in the RFC 3339 form GitHub uses: year with four digits, month, day, `T`,
@@ -318,7 +319,8 @@ text: `write` gives the moment in the RFC 3339 form GitHub uses: year with four 
   for every other text, including "", a missing or lowercase `Z`, a lowercase `T`, a blank in place of
   `T`, a trailing blank, a fraction, another zone, a day the month doesn't have, month 13 or 0, the hour
   24, the minute 60, the second 60, a year before 1970, a sign before the year, and non-ASCII digits.
-tests: t_dates::known_moments, t_dates::every_day_comes_back, t_dates::other_texts
+tests: t_dates::known_moments, t_dates::every_day_comes_back, t_dates::other_texts,
+  t_dates::any_moment_and_any_change
 [REQ_DATES_HTTP]
 title: HTTP date moments
 text: `write_http` gives the moment in the IMF-fixdate form of RFC 9110: the day of the week as Mon,
@@ -330,7 +332,8 @@ text: `write_http` gives the moment in the IMF-fixdate form of RFC 9110: the day
   and `u64::MAX` have no text. `read_http` gives the seconds for exactly those texts that `write_http`
   makes, and None for every other text, including a wrong day of the week, a lowercase month, `UTC`
   instead of `GMT`, a missing comma, a one-digit day, and the longer obsolete form.
-tests: t_dates::known_moments, t_dates::every_day_comes_back, t_dates::other_texts
+tests: t_dates::known_moments, t_dates::every_day_comes_back, t_dates::other_texts,
+  t_dates::any_moment_and_any_change
 [REQ_SHAKE_128]
 title: SHAKE128
 text: `shake128` is SHAKE128 of FIPS 202: its state is 25 words of 64 bits with the lowest byte of a word first, and

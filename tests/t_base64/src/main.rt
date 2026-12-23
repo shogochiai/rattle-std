@@ -5,6 +5,7 @@ fn main() {
     the_examples_of_the_rfc();
     all_short_lists_come_back();
     other_texts_are_refused();
+    any_list_and_any_change();
 }
 
 fn the_examples_of_the_rfc() {
@@ -127,4 +128,134 @@ fn other_texts_are_refused() {
     assert!(base64::decode_url("+g").is_none());
     assert!(base64::decode_url("Z+9").is_none());
     assert!(base64::decode_url("Zm+").is_none());
+}
+
+fn standard_symbol(byte: u8) -> bool {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for candidate in alphabet.iter() {
+        if *candidate == byte {
+            return true;
+        }
+    }
+    false
+}
+
+fn standard_is_full_word(text: &str) -> bool {
+    if text.as_bytes().len() % 4 != 0 {
+        return false;
+    }
+    for byte in text.as_bytes().iter() {
+        if !standard_symbol(*byte) {
+            return false;
+        }
+    }
+    true
+}
+
+fn url_symbol_value(byte: u8) -> Option<u32> {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    for (place, candidate) in alphabet.iter().enumerate() {
+        if *candidate == byte {
+            return Some(place as u32);
+        }
+    }
+    None
+}
+
+fn url_refusal_explained(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let length = bytes.len();
+    let mut last_value: u32 = 0;
+    let mut all_in_alphabet = true;
+    for (place, byte) in bytes.iter().enumerate() {
+        match url_symbol_value(*byte) {
+            Some(value) => {
+                if place.saturating_add(1) == length {
+                    last_value = value;
+                }
+            }
+            None => {
+                all_in_alphabet = false;
+            }
+        }
+    }
+    if !all_in_alphabet {
+        return true;
+    }
+    if length % 4 == 1 {
+        return true;
+    }
+    if length % 4 == 2 && (last_value & 15) != 0 {
+        return true;
+    }
+    if length % 4 == 3 && (last_value & 3) != 0 {
+        return true;
+    }
+    false
+}
+
+fn any_list_and_any_change() {
+    for seed in 0..3000u64 {
+        let mut chance = chance::Chance::new(seed);
+        let bytes = chance.bytes(40);
+        let text = base64::encode(bytes.as_slice());
+        assert!(
+            base64::decode(text.as_str()) == Some(bytes.clone()),
+            "seed {} text {}",
+            seed,
+            text
+        );
+        let altered = chance.changed(text.as_bytes());
+        if let Ok(other) = String::from_utf8(altered) {
+            match base64::decode(other.as_str()) {
+                Some(list) => {
+                    assert!(list != bytes, "seed {} text {}", seed, other);
+                    assert!(
+                        base64::encode(list.as_slice()) == other,
+                        "seed {} text {}",
+                        seed,
+                        other
+                    );
+                }
+                None => {
+                    assert!(
+                        !standard_is_full_word(other.as_str()),
+                        "seed {} text {}",
+                        seed,
+                        other
+                    );
+                }
+            }
+        }
+        let url_bytes = chance.bytes(40);
+        let url_text = base64::encode_url(url_bytes.as_slice());
+        assert!(
+            base64::decode_url(url_text.as_str()) == Some(url_bytes.clone()),
+            "seed {} text {}",
+            seed,
+            url_text
+        );
+        let url_altered = chance.changed(url_text.as_bytes());
+        if let Ok(other) = String::from_utf8(url_altered) {
+            match base64::decode_url(other.as_str()) {
+                Some(list) => {
+                    assert!(list != url_bytes, "seed {} text {}", seed, other);
+                    assert!(
+                        base64::encode_url(list.as_slice()) == other,
+                        "seed {} text {}",
+                        seed,
+                        other
+                    );
+                }
+                None => {
+                    assert!(
+                        url_refusal_explained(other.as_str()),
+                        "seed {} text {}",
+                        seed,
+                        other
+                    );
+                }
+            }
+        }
+    }
 }

@@ -5,6 +5,7 @@ fn main() {
     known_moments();
     every_day_comes_back();
     other_texts();
+    any_moment_and_any_change();
 }
 
 fn known_moments() {
@@ -37,6 +38,20 @@ fn known_moments() {
         assert!(dates::write_http(seconds) == Some(http.to_string()));
         assert!(dates::read_http(http) == Some(seconds));
     }
+    let asymmetric = 1798029296;
+    let asymmetric_rfc = "2026-12-23T12:34:56Z";
+    let asymmetric_http = "Wed, 23 Dec 2026 12:34:56 GMT";
+    assert!(dates::write(asymmetric) == Some(asymmetric_rfc.to_string()));
+    assert!(dates::read(asymmetric_rfc) == Some(asymmetric));
+    assert!(dates::write_http(asymmetric) == Some(asymmetric_http.to_string()));
+    assert!(dates::read_http(asymmetric_http) == Some(asymmetric));
+    let other_asymmetric = 6994;
+    let other_asymmetric_rfc = "1970-01-01T01:56:34Z";
+    let other_asymmetric_http = "Thu, 01 Jan 1970 01:56:34 GMT";
+    assert!(dates::write(other_asymmetric) == Some(other_asymmetric_rfc.to_string()));
+    assert!(dates::read(other_asymmetric_rfc) == Some(other_asymmetric));
+    assert!(dates::write_http(other_asymmetric) == Some(other_asymmetric_http.to_string()));
+    assert!(dates::read_http(other_asymmetric_http) == Some(other_asymmetric));
     assert!(dates::write(253402300800).is_none());
     assert!(dates::write(u64::MAX).is_none());
     assert!(dates::write_http(253402300800).is_none());
@@ -170,4 +185,130 @@ fn other_texts() {
     assert!(dates::read_http("Wed, 23 Dec a026 11:36:01 GMT").is_none());
     assert!(dates::read_http("Wed, 23 Dec 2026 11:3a:01 GMT").is_none());
     assert!(dates::read_http("Wed, 23 Dec 2026 11:36:0a GMT").is_none());
+    assert!(dates::read_http("Wed, 31 Dec 1969 23:59:59 GMT").is_none());
+    assert!(dates::read_http("Sat, 01 Jan 10000 00:00:00 GMT").is_none());
+}
+
+fn any_moment_and_any_change() {
+    let mut rfc_digit_moments: u64 = 0;
+    let mut rfc_digit_none: u64 = 0;
+    for seed in 0..3000u64 {
+        let mut chance = chance::Chance::new(seed);
+        let moment = chance.below(253402300800);
+        let text = dates::write(moment).unwrap_or(String::new());
+        assert!(
+            dates::write(moment) == Some(text.clone()),
+            "seed {} text {}",
+            seed,
+            text
+        );
+        assert!(
+            dates::read(text.as_str()) == Some(moment),
+            "seed {} text {}",
+            seed,
+            text
+        );
+        let altered = chance.changed(text.as_bytes());
+        if let Ok(other) = String::from_utf8(altered) {
+            match dates::read(other.as_str()) {
+                Some(seconds) => {
+                    assert!(
+                        dates::write(seconds) == Some(other.clone()),
+                        "seed {} text {}",
+                        seed,
+                        other
+                    );
+                }
+                None => {}
+            }
+        }
+        let place = chance.below(20) as usize;
+        if let Some(byte) = text.as_bytes().get(place).copied() {
+            if byte >= b'0' && byte <= b'9' {
+                let digit = (chance.below(10) as u8).saturating_add(b'0');
+                let mut changed_bytes = text.as_bytes().to_vec();
+                if let Some(slot) = changed_bytes.get_mut(place) {
+                    *slot = digit;
+                }
+                if let Ok(other) = String::from_utf8(changed_bytes) {
+                    match dates::read(other.as_str()) {
+                        Some(seconds) => {
+                            rfc_digit_moments = rfc_digit_moments.saturating_add(1);
+                            assert!(
+                                dates::write(seconds) == Some(other.clone()),
+                                "seed {} text {}",
+                                seed,
+                                other
+                            );
+                        }
+                        None => {
+                            rfc_digit_none = rfc_digit_none.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+
+        let http_moment = chance.below(253402300800);
+        let http_text = dates::write_http(http_moment).unwrap_or(String::new());
+        assert!(
+            dates::write_http(http_moment) == Some(http_text.clone()),
+            "seed {} text {}",
+            seed,
+            http_text
+        );
+        assert!(
+            dates::read_http(http_text.as_str()) == Some(http_moment),
+            "seed {} text {}",
+            seed,
+            http_text
+        );
+        let http_altered = chance.changed(http_text.as_bytes());
+        if let Ok(other) = String::from_utf8(http_altered) {
+            match dates::read_http(other.as_str()) {
+                Some(seconds) => {
+                    assert!(
+                        dates::write_http(seconds) == Some(other.clone()),
+                        "seed {} text {}",
+                        seed,
+                        other
+                    );
+                }
+                None => {}
+            }
+        }
+        let http_place = chance.below(29) as usize;
+        if let Some(byte) = http_text.as_bytes().get(http_place).copied() {
+            if byte >= b'0' && byte <= b'9' {
+                let digit = (chance.below(10) as u8).saturating_add(b'0');
+                let mut changed_bytes = http_text.as_bytes().to_vec();
+                if let Some(slot) = changed_bytes.get_mut(http_place) {
+                    *slot = digit;
+                }
+                if let Ok(other) = String::from_utf8(changed_bytes) {
+                    match dates::read_http(other.as_str()) {
+                        Some(seconds) => {
+                            assert!(
+                                dates::write_http(seconds) == Some(other.clone()),
+                                "seed {} text {}",
+                                seed,
+                                other
+                            );
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        rfc_digit_moments >= 1000,
+        "seeds with a moment: {}",
+        rfc_digit_moments
+    );
+    assert!(
+        rfc_digit_none > 0,
+        "seeds refused: {}",
+        rfc_digit_none
+    );
 }
