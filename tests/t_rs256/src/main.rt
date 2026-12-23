@@ -1,0 +1,873 @@
+// RS256 signing and key-reading tests.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn main() {
+    the_example_of_the_rfc();
+    a_longer_key_in_the_other_form();
+    lines_may_end_in_two_ways();
+    broken_keys_are_refused();
+    parts_that_dont_belong_together();
+}
+
+fn first_base64() -> &'static str {
+    "MIIEowIBAAKCAQEAofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd/wWJcyQoTbji9k0l8W26mPddxHmfHQp+Vaw+4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL+yRT+SFd2lZS+pCgNMsD1W/YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb/7OMg0LOL+bSf63kpaSHSXndS5z5rexMdbBYUsLA9e+KXBdQOS+UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6/I5IhlJH7aGhyxXFvUK+DWNmoudF8NAco9/h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQIDAQABAoIBABKucaRpzQorw35SbEUAVx8dYXUdZOlJcHtiWQ+dC6V8ljxAHj/PLyzTveyI5QO/xkObCyjIL303l2cfUhPu2MFaJdjVzqACXuOrLot/eSFvxjvqVidTtAZExqFRJ9mylUVAoLvhowVWmC1On95fZCXxTUtxNEG1Xcc7m0rtzJKs45J+N/V9DP1edYH6USyPSWGp6wuA+KgHRnKKVf9GRx80JQY7nVNkL17eHoTWEwga+lwi0FEoW9Y7lDtWXYmKBWhUE+U8PGxlJf8f40493HDw1WRQ/aSLoS4QTp3rn7gYgeHEvfJdkkf0UMhlknlo53M09EFPdadQ4TlUbjqKc50CgYEA4BzEEOtIpmVdVEZNCqS7baC4crd0pqnRH/5IB3jw3bcxGn6QLvnEtfdUdiYrqBdss1l58BQ3KhooKeQTa9AB0Hw/Py5PJdTJNPY8cQn7ouZ2KKDcmnPGBY5t7yLc1QlQ5xHdwW1VhvKn+nXqhJTBgIPgtldC+KDV5z+y2XDwGUcCgYEAuQPEfgmVtjL0Uyyx88GZFF1fOunH3+7cepKmtH4pxhtCoHqpWmT8YAmZxaewHgHAjLYsp1ZSe7zFYHj7C6ul7TjeLQeZD/YwD66t62wDmpe/HlB+TnBA+njbglfIsRLtXlnDzQkv5dTltRJ11BKBBypeeF6689rjcJIDEz9RWdcCgYAHAp9XcCSrn8wVkMVkKdb7DOX4IKjzdahm+ctDAJN4O/y7OW5FKebvUjdAIt2GuoTZ71iTG+7F0F+lP88jtjP4U4qe7VHoewl4MKOfXZKTe+YCS1XbNvfgwJ3Ltyl1OH9hWvu2yza7q+d5PCsDzqtm27kxuvULVeya+TEdAB1ijQKBgQCH/3r6YrVH/uCWGy6bzV1nGNOdjKc9tmkfOJmN54dxdixdpozCQ6U4OxZrsj3FcOhHBsqAHvX2uuYjagqvo3cOj1TRqNocX40omfCCMx3bD1yPPf/6TI2XECva/ggqEY2mYzmIiA5LVVmc5nrybr+lssFKneeyxN2Wq93S0iJMdQKBgCGHewxzoa1r8ZMD0LETNrToK423K377UCYqXfg5XMclbrjPbEC3YI1ZNqMtuhdBJqUnBi6tjKMF+34Xf0CUN8ncuXGO2CAYvO8PdyCixHX52ybaDjy1FtCE6yUXjoKNXKvUm7MWGsAYH6f4IegOetN5NvmUMFStCSkh7ixZLkN1"
+}
+
+fn second_base64() -> &'static str {
+    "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"
+}
+
+fn first_signature_url() -> &'static str {
+    "cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqvhJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrBp0igcN_IoypGlUPQGe77Rw"
+}
+
+fn second_signature_url() -> &'static str {
+    "UP4yQ1yMgMFBsx2OP73ltbMvn-5UPjGN-TK7XoiQn4n9MOapd1Xfp6HtJflsfoY5o0SyL3JNV0GaeoFPfQjhAwyAq_-MUZZeZiSaiW_Ng-idj1CMhi7EP-inamDm9-ZBjo-ASTnxgmFHlJmNQXSR3Q7iuiN5ETMc2FD_aZF1WfePdiBBk7pak4Y1WvNj5aSzpDKLEu7V5qSew8RNGO2s-HzbDHQWaX2neK3fRkUEK8MmVkRs5wLgocJmGewprWpMYT0CoensXEk5BWxMlsTyOBpUh8KZ8ryZqGFe6WjEagezj-6yQ0ONU0s5cOB3dpwQvzwc83ZTa9yGBlcb8czoMy70LGULsXYN6tYBRRAr-Zlw27HHG94L6JAUIF19bBIKa-v78DFv8aH8QGv9Q_QsXWWFjiN_UA2GaeExe0dW54nNxlv9c_b2R5ufJM7hPiWLq_lLWVIV1jyuUY7W8nWCFxV75C3iUoKSG53j-wkG0BBFv_XU1by8ehf2n9R0g2w1"
+}
+
+fn example_digest() -> [u8; 32] {
+    [
+        0xc8, 0x8a, 0x34, 0x84, 0x7b, 0x4f, 0xfb, 0x12, 0xa9, 0x32, 0x6e, 0x54, 0x0f, 0x14,
+        0x4b, 0x3d, 0xcc, 0x4d, 0x55, 0x15, 0xf1, 0x87, 0x01, 0xe7, 0xd6, 0xe0, 0xee, 0x78,
+        0x66, 0xc9, 0xc7, 0x05,
+    ]
+}
+
+fn assemble_pem(
+    begin_name: &str,
+    end_name: &str,
+    base64_text: &str,
+    width: usize,
+    eol: &str,
+    with_end: bool,
+    blank: bool,
+) -> String {
+    let mut out = String::new();
+    if blank {
+        out.push_str(eol);
+    }
+    out.push_str(format!("-----{} {}-----", "BEGIN", begin_name).as_str());
+    out.push_str(eol);
+    let mut at = 0usize;
+    while at < base64_text.len() {
+        let end = at.saturating_add(width).min(base64_text.len());
+        out.push_str(base64_text.get(at..end).unwrap_or(""));
+        out.push_str(eol);
+        at = end;
+    }
+    if with_end {
+        out.push_str(format!("-----{} {}-----", "END", end_name).as_str());
+        out.push_str(eol);
+    }
+    if blank {
+        out.push_str(eol);
+    }
+    out
+}
+
+fn key_pem(name: &str, base64_text: &str) -> String {
+    assemble_pem(name, name, base64_text, 64, "\n", true, false)
+}
+
+fn pem_of_der(name: &str, der: &[u8]) -> String {
+    let text = base64::encode(der);
+    key_pem(name, text.as_str())
+}
+
+fn der_length(length: usize) -> Vec<u8> {
+    if length < 128 {
+        vec![length as u8]
+    } else if length < 256 {
+        vec![0x81, length as u8]
+    } else {
+        vec![0x82, (length >> 8) as u8, (length & 255) as u8]
+    }
+}
+
+fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend_from_bytes(der_length(content.len()).as_slice());
+    out.extend_from_bytes(content);
+    out
+}
+
+fn der_integer(body: &[u8]) -> Vec<u8> {
+    der_tlv(0x02, body)
+}
+
+fn der_sequence(content: &[u8]) -> Vec<u8> {
+    der_tlv(0x30, content)
+}
+
+fn der_positive(magnitude: &[u8]) -> Vec<u8> {
+    let high = magnitude.first().copied().unwrap_or(0);
+    if high >= 128 {
+        let mut body = vec![0u8];
+        body.extend_from_bytes(magnitude);
+        body
+    } else {
+        magnitude.to_vec()
+    }
+}
+
+fn next_tlv<'a>(bytes: &'a [u8], at: &mut usize) -> (u8, &'a [u8]) {
+    let tag = bytes[*at];
+    let mut index = (*at).saturating_add(1);
+    let first = bytes[index] as usize;
+    index = index.saturating_add(1);
+    let length = if first < 128 {
+        first
+    } else {
+        let count = first & 0x7f;
+        let mut value = 0usize;
+        for _ in 0..count {
+            value = value.saturating_mul(256).saturating_add(bytes[index] as usize);
+            index = index.saturating_add(1);
+        }
+        value
+    };
+    let start = index;
+    let end = start.saturating_add(length);
+    *at = end;
+    (tag, bytes.get(start..end).unwrap_or(&[]))
+}
+
+fn first_bodies() -> Vec<Vec<u8>> {
+    let der = base64::decode(first_base64()).unwrap();
+    let mut at = 0usize;
+    let (tag, sequence) = next_tlv(der.as_slice(), &mut at);
+    assert!(tag == 0x30);
+    let mut bodies: Vec<Vec<u8>> = Vec::new();
+    let mut pos = 0usize;
+    while pos < sequence.len() {
+        let (inner_tag, content) = next_tlv(sequence, &mut pos);
+        assert!(inner_tag == 0x02);
+        bodies.push(content.to_vec());
+    }
+    bodies
+}
+
+fn pkcs1_from_bodies(bodies: &[Vec<u8>]) -> Vec<u8> {
+    let mut content: Vec<u8> = Vec::new();
+    for body in bodies {
+        content.extend_from_bytes(der_integer(body.as_slice()).as_slice());
+    }
+    der_sequence(content.as_slice())
+}
+
+fn magnitude_of(body: &[u8]) -> Vec<u8> {
+    if body.first().copied().unwrap_or(0) == 0 && body.len() > 1 {
+        body.get(1..).unwrap_or(&[]).to_vec()
+    } else {
+        body.to_vec()
+    }
+}
+
+fn algorithm_der(oid_body: &[u8], parameter_content: &[u8], extra: &[u8]) -> Vec<u8> {
+    let mut content: Vec<u8> = Vec::new();
+    content.extend_from_bytes(der_tlv(0x06, oid_body).as_slice());
+    content.extend_from_bytes(der_tlv(0x05, parameter_content).as_slice());
+    content.extend_from_bytes(extra);
+    der_sequence(content.as_slice())
+}
+
+fn pkcs8_der(
+    inner: &[u8],
+    version_body: &[u8],
+    algorithm: &[u8],
+    extra: &[u8],
+) -> Vec<u8> {
+    let mut content: Vec<u8> = Vec::new();
+    content.extend_from_bytes(der_integer(version_body).as_slice());
+    content.extend_from_bytes(algorithm);
+    content.extend_from_bytes(der_tlv(0x04, inner).as_slice());
+    content.extend_from_bytes(extra);
+    der_sequence(content.as_slice())
+}
+
+fn the_example_of_the_rfc() {
+    assert!(example_digest()[0] == 0xc8);
+    let pem = key_pem("RSA PRIVATE KEY", first_base64());
+    let key = rs256::Key::read(pem.as_str()).unwrap();
+    let signature = key.sign(&example_digest()).unwrap();
+    assert!(signature.len() == 256);
+    assert!(base64::encode_url(signature.as_slice()) == first_signature_url());
+}
+
+fn a_longer_key_in_the_other_form() {
+    let pem = key_pem("PRIVATE KEY", second_base64());
+    let key = rs256::Key::read(pem.as_str()).unwrap();
+    let signature = key.sign(&example_digest()).unwrap();
+    assert!(signature.len() == 384);
+    assert!(base64::encode_url(signature.as_slice()) == second_signature_url());
+}
+
+fn lines_may_end_in_two_ways() {
+    let pem = assemble_pem(
+        "RSA PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        first_base64(),
+        64,
+        "\r\n",
+        true,
+        true,
+    );
+    let key = rs256::Key::read(pem.as_str()).unwrap();
+    let signature = key.sign(&example_digest()).unwrap();
+    assert!(base64::encode_url(signature.as_slice()) == first_signature_url());
+}
+
+fn pem_from_lines(begin_line: &str, base64_text: &str, end_line: &str) -> String {
+    let mut out = String::new();
+    out.push_str(begin_line);
+    out.push('\n');
+    let mut at = 0usize;
+    while at < base64_text.len() {
+        let end = at.saturating_add(64).min(base64_text.len());
+        out.push_str(base64_text.get(at..end).unwrap_or(""));
+        out.push('\n');
+        at = end;
+    }
+    out.push_str(end_line);
+    out.push('\n');
+    out
+}
+
+fn pem_with_middle_line(name: &str, base64_text: &str, extra: &str) -> String {
+    let mut out = String::new();
+    out.push_str(format!("-----{} {}-----", "BEGIN", name).as_str());
+    out.push('\n');
+    let split = base64_text.len().min(64);
+    let head = base64_text.get(..split).unwrap_or("");
+    let tail = base64_text.get(split..).unwrap_or("");
+    out.push_str(head);
+    out.push('\n');
+    out.push_str(extra);
+    out.push('\n');
+    let mut at = 0usize;
+    while at < tail.len() {
+        let end = at.saturating_add(64).min(tail.len());
+        out.push_str(tail.get(at..end).unwrap_or(""));
+        out.push('\n');
+        at = end;
+    }
+    out.push_str(format!("-----{} {}-----", "END", name).as_str());
+    out.push('\n');
+    out
+}
+
+fn pkcs1_with_value_tag(bodies: &[Vec<u8>], index: usize, tag: u8) -> Vec<u8> {
+    let mut content: Vec<u8> = Vec::new();
+    for (at, body) in bodies.iter().enumerate() {
+        if at == index {
+            content.extend_from_bytes(der_tlv(tag, body.as_slice()).as_slice());
+        } else {
+            content.extend_from_bytes(der_integer(body.as_slice()).as_slice());
+        }
+    }
+    der_sequence(content.as_slice())
+}
+
+fn algorithm_custom(oid: &[u8], oid_tag: u8, oid_length: u8, parameter_tag: u8) -> Vec<u8> {
+    let mut content: Vec<u8> = Vec::new();
+    content.push(oid_tag);
+    content.push(oid_length);
+    content.extend_from_bytes(oid);
+    content.push(parameter_tag);
+    content.push(0u8);
+    der_sequence(content.as_slice())
+}
+
+fn assert_refused(pem: &str, says: &str) {
+    let error = rs256::Key::read(pem).err().unwrap_or_default();
+    assert!(!error.is_empty());
+    assert!(error.contains(says));
+    let mut index = 0usize;
+    while index.saturating_add(16) <= pem.len() {
+        let piece = pem.get(index..index.saturating_add(16)).unwrap_or("");
+        assert!(!error.contains(piece));
+        index = index.saturating_add(1);
+    }
+}
+
+fn broken_keys_are_refused() {
+    let bodies = first_bodies();
+    let n_body = bodies[1].clone();
+    let n_magnitude = magnitude_of(n_body.as_slice());
+    let valid_pkcs1 = pkcs1_from_bodies(&bodies);
+
+    let first_pem = key_pem("RSA PRIVATE KEY", first_base64());
+    assert!(rs256::Key::read(first_pem.as_str()).is_ok());
+    let second_pem = key_pem("PRIVATE KEY", second_base64());
+    assert!(rs256::Key::read(second_pem.as_str()).is_ok());
+
+    let another = assemble_pem(
+        "RSA PUBLIC KEY",
+        "RSA PUBLIC KEY",
+        first_base64(),
+        64,
+        "\n",
+        true,
+        false,
+    );
+    assert_refused(another.as_str(), "not a private key");
+
+    let differing = assemble_pem(
+        "RSA PRIVATE KEY",
+        "PRIVATE KEY",
+        first_base64(),
+        64,
+        "\n",
+        true,
+        false,
+    );
+    assert_refused(differing.as_str(), "names differ");
+
+    let no_end = assemble_pem(
+        "RSA PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        first_base64(),
+        64,
+        "\n",
+        false,
+        false,
+    );
+    assert_refused(no_end.as_str(), "ending line");
+
+    assert_refused("", "empty");
+
+    let missing_begin = pem_from_lines("", first_base64(), "-----END RSA PRIVATE KEY-----");
+    assert_refused(missing_begin.as_str(), "not a private key");
+
+    let malformed_begin = pem_from_lines(
+        "----BEGIN RSA PRIVATE KEY----",
+        first_base64(),
+        "-----END RSA PRIVATE KEY-----",
+    );
+    assert_refused(malformed_begin.as_str(), "not a private key");
+
+    let malformed_end = pem_from_lines(
+        "-----BEGIN RSA PRIVATE KEY-----",
+        first_base64(),
+        "----END RSA PRIVATE KEY----",
+    );
+    assert_refused(malformed_end.as_str(), "ending line");
+
+    let before_begin = pem_from_lines(
+        "a note\n-----BEGIN RSA PRIVATE KEY-----",
+        first_base64(),
+        "-----END RSA PRIVATE KEY-----",
+    );
+    assert_refused(before_begin.as_str(), "not a private key");
+
+    let after_end = pem_from_lines(
+        "-----BEGIN RSA PRIVATE KEY-----",
+        first_base64(),
+        "-----END RSA PRIVATE KEY-----\na note",
+    );
+    assert_refused(after_end.as_str(), "ending line");
+
+    let blank_inside = pem_with_middle_line("RSA PRIVATE KEY", first_base64(), "");
+    assert_refused(blank_inside.as_str(), "blank");
+
+    let not_base64 = pem_with_middle_line("RSA PRIVATE KEY", first_base64(), "!!!!");
+    assert_refused(not_base64.as_str(), "base64");
+
+    let wide = assemble_pem(
+        "RSA PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        first_base64(),
+        65,
+        "\n",
+        true,
+        false,
+    );
+    assert_refused(wide.as_str(), "too long");
+
+    let mut nonshort_content: Vec<u8> = Vec::new();
+    nonshort_content.extend_from_bytes(&[0x02, 0x81, 0x01, 0x00]);
+    for body in bodies.iter().skip(1) {
+        nonshort_content.extend_from_bytes(der_integer(body.as_slice()).as_slice());
+    }
+    let nonshort = der_sequence(nonshort_content.as_slice());
+    assert_refused(pem_of_der("RSA PRIVATE KEY", nonshort.as_slice()).as_str(), "shortest");
+
+    let mut nonshort_two_content: Vec<u8> = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        if index == 4 {
+            nonshort_two_content.extend_from_bytes(&[0x02, 0x82, 0x00, 0x01, 0x01]);
+        } else {
+            nonshort_two_content.extend_from_bytes(der_integer(body.as_slice()).as_slice());
+        }
+    }
+    let nonshort_two = der_sequence(nonshort_two_content.as_slice());
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", nonshort_two.as_slice()).as_str(),
+        "shortest",
+    );
+
+    let mut valid_at = 0usize;
+    let (valid_tag, valid_content) = next_tlv(valid_pkcs1.as_slice(), &mut valid_at);
+    assert!(valid_tag == 0x30);
+
+    let mut indefinite_der = vec![0x30u8, 0x80u8];
+    indefinite_der.extend_from_bytes(valid_content);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", indefinite_der.as_slice()).as_str(),
+        "indefinite",
+    );
+
+    let content_length = valid_content.len();
+    let high_length = ((content_length >> 8) & 255) as u8;
+    let low_length = (content_length & 255) as u8;
+    let mut three_length_der = vec![0x30u8, 0x83u8, 0x00u8, high_length, low_length];
+    three_length_der.extend_from_bytes(valid_content);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", three_length_der.as_slice()).as_str(),
+        "too many",
+    );
+
+    let mut four_length_der = vec![0x30u8, 0x84u8, 0x00u8, 0x00u8, high_length, low_length];
+    four_length_der.extend_from_bytes(valid_content);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", four_length_der.as_slice()).as_str(),
+        "too many",
+    );
+
+    let short = valid_pkcs1
+        .get(..valid_pkcs1.len().saturating_sub(1))
+        .unwrap_or(&[])
+        .to_vec();
+    assert_refused(pem_of_der("RSA PRIVATE KEY", short.as_slice()).as_str(), "beyond");
+
+    let mut good = valid_pkcs1.clone();
+    good.push(0u8);
+    assert_refused(pem_of_der("RSA PRIVATE KEY", good.as_slice()).as_str(), "after the end");
+
+    let mut negative_bodies = bodies.clone();
+    negative_bodies[4] = vec![0x81u8];
+    let negative_der = pkcs1_from_bodies(&negative_bodies);
+    assert_refused(pem_of_der("RSA PRIVATE KEY", negative_der.as_slice()).as_str(), "negative");
+
+    let mut needless_bodies = bodies.clone();
+    needless_bodies[4] = vec![0x00u8, 0x01u8];
+    let needless_der = pkcs1_from_bodies(&needless_bodies);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", needless_der.as_slice()).as_str(),
+        "needless zero",
+    );
+
+    let mut empty_number_bodies = bodies.clone();
+    empty_number_bodies[4] = Vec::new();
+    let empty_number_der = pkcs1_from_bodies(&empty_number_bodies);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", empty_number_der.as_slice()).as_str(),
+        "empty",
+    );
+
+    let mut even_magnitude = n_magnitude.clone();
+    let last = even_magnitude.len().saturating_sub(1);
+    even_magnitude[last] = 160u8;
+    let mut even_bodies = bodies.clone();
+    even_bodies[1] = der_positive(even_magnitude.as_slice());
+    let even_der = pkcs1_from_bodies(&even_bodies);
+    assert_refused(pem_of_der("RSA PRIVATE KEY", even_der.as_slice()).as_str(), "even");
+
+    let mut small_e_bodies = bodies.clone();
+    small_e_bodies[2] = vec![1u8];
+    let small_e_der = pkcs1_from_bodies(&small_e_bodies);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", small_e_der.as_slice()).as_str(),
+        "e is not an odd number",
+    );
+
+    let mut even_e_bodies = bodies.clone();
+    even_e_bodies[2] = vec![4u8];
+    let even_e_der = pkcs1_from_bodies(&even_e_bodies);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", even_e_der.as_slice()).as_str(),
+        "e is not an odd number",
+    );
+
+    let mut large_e_bodies = bodies.clone();
+    large_e_bodies[2] = vec![1u8, 0, 0, 0, 1];
+    let large_e_der = pkcs1_from_bodies(&large_e_bodies);
+    assert_refused(pem_of_der("RSA PRIVATE KEY", large_e_der.as_slice()).as_str(), "too large");
+
+    let mut zero_d_bodies = bodies.clone();
+    zero_d_bodies[3] = vec![0u8];
+    let zero_d_der = pkcs1_from_bodies(&zero_d_bodies);
+    assert_refused(pem_of_der("RSA PRIVATE KEY", zero_d_der.as_slice()).as_str(), "d is zero");
+
+    let mut equal_d_bodies = bodies.clone();
+    equal_d_bodies[3] = n_body.clone();
+    let equal_d_der = pkcs1_from_bodies(&equal_d_bodies);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", equal_d_der.as_slice()).as_str(),
+        "not less than n",
+    );
+
+    let mut huge_d_bodies = bodies.clone();
+    huge_d_bodies[3] = vec![1u8; 257];
+    let huge_d_der = pkcs1_from_bodies(&huge_d_bodies);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", huge_d_der.as_slice()).as_str(),
+        "not less than n",
+    );
+
+    let mut small_n_magnitude = n_magnitude.clone();
+    small_n_magnitude[0] = 0x41;
+    let mut small_n_bodies = bodies.clone();
+    small_n_bodies[1] = der_positive(small_n_magnitude.as_slice());
+    let small_n_der = pkcs1_from_bodies(&small_n_bodies);
+    assert_refused(pem_of_der("RSA PRIVATE KEY", small_n_der.as_slice()).as_str(), "2048");
+
+    let shorter_n = n_magnitude.get(1..).unwrap_or(&[]).to_vec();
+    let mut shorter_n_bodies = bodies.clone();
+    shorter_n_bodies[1] = der_positive(shorter_n.as_slice());
+    let shorter_n_der = pkcs1_from_bodies(&shorter_n_bodies);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", shorter_n_der.as_slice()).as_str(),
+        "2048",
+    );
+
+    let bad_bit_lengths = [
+        (257usize, 0x80u8),
+        (384usize, 0x41u8),
+        (385usize, 0x80u8),
+        (512usize, 0x41u8),
+        (513usize, 0x80u8),
+    ];
+    for &(length, top) in bad_bit_lengths.iter() {
+        let mut magnitude = vec![0u8; length];
+        magnitude[0] = top;
+        let last = length.saturating_sub(1);
+        magnitude[last] = 1u8;
+        let mut bad_n_bodies = bodies.clone();
+        bad_n_bodies[1] = der_positive(magnitude.as_slice());
+        let bad_n_der = pkcs1_from_bodies(&bad_n_bodies);
+        assert_refused(
+            pem_of_der("RSA PRIVATE KEY", bad_n_der.as_slice()).as_str(),
+            "2048",
+        );
+    }
+
+    let mut wrong_tag = valid_pkcs1.clone();
+    wrong_tag[0] = 0x31;
+    assert_refused(pem_of_der("RSA PRIVATE KEY", wrong_tag.as_slice()).as_str(), "tag");
+
+    let wrong_int_tag_der = pkcs1_with_value_tag(&bodies, 4, 0x03);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", wrong_int_tag_der.as_slice()).as_str(),
+        "tag",
+    );
+
+    let too_many_length = vec![0x30u8, 0x80u8];
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", too_many_length.as_slice()).as_str(),
+        "indefinite",
+    );
+
+    let missing_length = vec![0x30u8];
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", missing_length.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let missing_count_one = vec![0x30u8, 0x81u8];
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", missing_count_one.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let missing_count_bytes = vec![0x30u8, 0x82u8];
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", missing_count_bytes.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let short_count_bytes = vec![0x30u8, 0x82u8, 0x04u8];
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", short_count_bytes.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let long_short_length = vec![0x30u8, 0x82u8, 0x00u8, 0x80u8];
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", long_short_length.as_slice()).as_str(),
+        "shortest",
+    );
+
+    let mut version_bodies = bodies.clone();
+    version_bodies[0] = vec![1u8];
+    let version_der = pkcs1_from_bodies(&version_bodies);
+    assert_refused(pem_of_der("RSA PRIVATE KEY", version_der.as_slice()).as_str(), "version");
+
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", &[0x30, 0x00]).as_str(),
+        "ends before",
+    );
+
+    let empty_inner = pkcs1_from_bodies(&[]);
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", empty_inner.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let partial_bodies = bodies.get(0..5).unwrap_or(&[]);
+    let partial = pkcs1_from_bodies(partial_bodies);
+    assert_refused(pem_of_der("RSA PRIVATE KEY", partial.as_slice()).as_str(), "ends before");
+
+    let mut inner_trailing: Vec<u8> = Vec::new();
+    for body in &bodies {
+        inner_trailing.extend_from_bytes(der_integer(body.as_slice()).as_slice());
+    }
+    inner_trailing.push(0u8);
+    let inner_trailing_der = der_sequence(inner_trailing.as_slice());
+    assert_refused(
+        pem_of_der("RSA PRIVATE KEY", inner_trailing_der.as_slice()).as_str(),
+        "after the end",
+    );
+
+    let mut valid_4096_magnitude = vec![0u8; 512];
+    valid_4096_magnitude[0] = 0x80;
+    let last_4096 = valid_4096_magnitude.len().saturating_sub(1);
+    valid_4096_magnitude[last_4096] = 1;
+    let mut bodies_4096 = bodies.clone();
+    bodies_4096[1] = der_positive(valid_4096_magnitude.as_slice());
+    bodies_4096[2] = vec![3u8];
+    bodies_4096[3] = vec![1u8];
+    let der_4096 = pkcs1_from_bodies(&bodies_4096);
+    let key_4096 = rs256::Key::read(pem_of_der("RSA PRIVATE KEY", der_4096.as_slice()).as_str());
+    assert!(key_4096.is_ok());
+
+    let maximum_e_magnitude: [u8; 4] = [255u8, 255, 255, 255];
+    let mut max_e_bodies = bodies.clone();
+    max_e_bodies[2] = der_positive(maximum_e_magnitude.as_slice());
+    let max_e_der = pkcs1_from_bodies(&max_e_bodies);
+    let key_max_e = rs256::Key::read(pem_of_der("RSA PRIVATE KEY", max_e_der.as_slice()).as_str());
+    assert!(key_max_e.is_ok());
+
+    let mut loose_parts = bodies.clone();
+    (4..9).for_each(|index| {
+        loose_parts[index] = vec![1u8];
+    });
+    let loose_der = pkcs1_from_bodies(&loose_parts);
+    let loose_key = rs256::Key::read(pem_of_der("RSA PRIVATE KEY", loose_der.as_slice()).as_str());
+    assert!(loose_key.is_ok());
+
+    let rsa_oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+    let valid_algorithm = algorithm_der(&rsa_oid, &[], &[]);
+    let pkcs8_first = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    let pkcs8_first_pem = pem_of_der("PRIVATE KEY", pkcs8_first.as_slice());
+    assert!(rs256::Key::read(pkcs8_first_pem.as_str()).is_ok());
+
+    let pkcs8_under_pkcs1 = pem_of_der("RSA PRIVATE KEY", pkcs8_first.as_slice());
+    assert_refused(pkcs8_under_pkcs1.as_str(), "tag");
+
+    let pkcs1_under_pkcs8 = pem_of_der("PRIVATE KEY", valid_pkcs1.as_slice());
+    assert_refused(pkcs1_under_pkcs8.as_str(), "tag");
+
+    let wrong_algorithm = algorithm_der(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x02], &[], &[]);
+    let wrong_oid_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], wrong_algorithm.as_slice(), &[]);
+    assert_refused(pem_of_der("PRIVATE KEY", wrong_oid_der.as_slice()).as_str(), "not RSA");
+
+    let nonempty_null = algorithm_der(&rsa_oid, &[0u8], &[]);
+    let null_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], nonempty_null.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", null_der.as_slice()).as_str(),
+        "parameters",
+    );
+
+    let trailing_alg = algorithm_der(&rsa_oid, &[], &[0u8]);
+    let alg_trailing_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], trailing_alg.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", alg_trailing_der.as_slice()).as_str(),
+        "after the end",
+    );
+
+    let empty_alg = der_sequence(&[]);
+    let alg_empty_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], empty_alg.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", alg_empty_der.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let mut oid_only_content: Vec<u8> = Vec::new();
+    oid_only_content.extend_from_bytes(der_tlv(0x06, rsa_oid.as_slice()).as_slice());
+    let oid_only_alg = der_sequence(oid_only_content.as_slice());
+    let alg_short_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], oid_only_alg.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", alg_short_der.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let wrong_pkcs8_version = pkcs8_der(valid_pkcs1.as_slice(), &[1u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", wrong_pkcs8_version.as_slice()).as_str(),
+        "version",
+    );
+
+    let mut wrong_sequence_tag_alg = valid_algorithm.clone();
+    wrong_sequence_tag_alg[0] = 0x31;
+    let alg_tag_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], wrong_sequence_tag_alg.as_slice(), &[]);
+    assert_refused(pem_of_der("PRIVATE KEY", alg_tag_der.as_slice()).as_str(), "tag");
+
+    let wrong_oid_tag_alg = algorithm_custom(&rsa_oid, 0x03, 9, 0x05);
+    let oid_tag_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], wrong_oid_tag_alg.as_slice(), &[]);
+    assert_refused(pem_of_der("PRIVATE KEY", oid_tag_der.as_slice()).as_str(), "tag");
+
+    let wrong_null_tag_alg = algorithm_custom(&rsa_oid, 0x06, 9, 0x04);
+    let null_tag_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], wrong_null_tag_alg.as_slice(), &[]);
+    assert_refused(pem_of_der("PRIVATE KEY", null_tag_der.as_slice()).as_str(), "tag");
+
+    let short_oid = rsa_oid.get(..8).unwrap_or(&[]);
+    let short_oid_alg = algorithm_custom(short_oid, 0x06, 8, 0x05);
+    let short_oid_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], short_oid_alg.as_slice(), &[]);
+    assert_refused(pem_of_der("PRIVATE KEY", short_oid_der.as_slice()).as_str(), "not RSA");
+
+    let mut long_oid = rsa_oid.to_vec();
+    long_oid.push(0u8);
+    let long_oid_alg = algorithm_custom(long_oid.as_slice(), 0x06, 10, 0x05);
+    let long_oid_der = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], long_oid_alg.as_slice(), &[]);
+    assert_refused(pem_of_der("PRIVATE KEY", long_oid_der.as_slice()).as_str(), "not RSA");
+
+    let mut missing_octets_content: Vec<u8> = Vec::new();
+    missing_octets_content.extend_from_bytes(der_integer(&[0u8]).as_slice());
+    missing_octets_content.extend_from_bytes(valid_algorithm.as_slice());
+    let missing_octets_der = der_sequence(missing_octets_content.as_slice());
+    assert_refused(
+        pem_of_der("PRIVATE KEY", missing_octets_der.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let mut wrong_octets_content: Vec<u8> = Vec::new();
+    wrong_octets_content.extend_from_bytes(der_integer(&[0u8]).as_slice());
+    wrong_octets_content.extend_from_bytes(valid_algorithm.as_slice());
+    wrong_octets_content.extend_from_bytes(der_tlv(0x03, valid_pkcs1.as_slice()).as_slice());
+    let wrong_octets_der = der_sequence(wrong_octets_content.as_slice());
+    assert_refused(
+        pem_of_der("PRIVATE KEY", wrong_octets_der.as_slice()).as_str(),
+        "tag",
+    );
+
+    let pkcs8_trailing = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], valid_algorithm.as_slice(), &[0u8]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_trailing.as_slice()).as_str(),
+        "after the end",
+    );
+
+    let pkcs8_empty = der_sequence(&[]);
+    assert_refused(pem_of_der("PRIVATE KEY", pkcs8_empty.as_slice()).as_str(), "ends before");
+
+    let pkcs8_wrong_tag = {
+        let mut value = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+        value[0] = 0x31;
+        value
+    };
+    assert_refused(pem_of_der("PRIVATE KEY", pkcs8_wrong_tag.as_slice()).as_str(), "tag");
+
+    let empty_inner_der = pkcs8_der(&[], &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", empty_inner_der.as_slice()).as_str(),
+        "ends before",
+    );
+
+    let mut pkcs8_good = pkcs8_der(valid_pkcs1.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    pkcs8_good.push(0u8);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_good.as_slice()).as_str(),
+        "after the end",
+    );
+
+    let second_der = base64::decode(second_base64()).unwrap();
+    let second_short = second_der
+        .get(..second_der.len().saturating_sub(1))
+        .unwrap_or(&[])
+        .to_vec();
+    assert_refused(
+        pem_of_der("PRIVATE KEY", second_short.as_slice()).as_str(),
+        "beyond",
+    );
+
+    let pkcs8_inner_version = pkcs8_der(version_der.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_version.as_slice()).as_str(),
+        "version",
+    );
+
+    let pkcs8_inner_even = pkcs8_der(even_der.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_even.as_slice()).as_str(),
+        "even",
+    );
+
+    let pkcs8_inner_negative = pkcs8_der(negative_der.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_negative.as_slice()).as_str(),
+        "negative",
+    );
+
+    let pkcs8_inner_needless = pkcs8_der(needless_der.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_needless.as_slice()).as_str(),
+        "needless zero",
+    );
+
+    let pkcs8_inner_empty = pkcs8_der(empty_number_der.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_empty.as_slice()).as_str(),
+        "empty",
+    );
+
+    let pkcs8_inner_small_n = pkcs8_der(small_n_der.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_small_n.as_slice()).as_str(),
+        "2048",
+    );
+
+    let pkcs8_inner_tag = pkcs8_der(wrong_tag.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_tag.as_slice()).as_str(),
+        "tag",
+    );
+
+    let pkcs8_inner_int_tag =
+        pkcs8_der(wrong_int_tag_der.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_int_tag.as_slice()).as_str(),
+        "tag",
+    );
+
+    let pkcs8_inner_trailing =
+        pkcs8_der(inner_trailing_der.as_slice(), &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_trailing.as_slice()).as_str(),
+        "after the end",
+    );
+
+    let truncated_inner = valid_pkcs1
+        .get(..valid_pkcs1.len().saturating_sub(1))
+        .unwrap_or(&[]);
+    let pkcs8_inner_truncated =
+        pkcs8_der(truncated_inner, &[0u8], valid_algorithm.as_slice(), &[]);
+    assert_refused(
+        pem_of_der("PRIVATE KEY", pkcs8_inner_truncated.as_slice()).as_str(),
+        "beyond",
+    );
+}
+
+fn parts_that_dont_belong_together() {
+    let mut bodies = first_bodies();
+    let mut changed_d = bodies[3].clone();
+    let last = changed_d.len().saturating_sub(1);
+    changed_d[last] ^= 1u8;
+    bodies[3] = changed_d;
+    let der = pkcs1_from_bodies(&bodies);
+    let pem = pem_of_der("RSA PRIVATE KEY", der.as_slice());
+    let key = rs256::Key::read(pem.as_str()).unwrap();
+    let result = key.sign(&example_digest());
+    let error = result.err().unwrap_or_default();
+    assert!(error == "the parts of this key don't belong together");
+}

@@ -4,8 +4,10 @@ lib process linux
 lib base64
 lib shake
 lib mldsa shake
+lib rs256 base64
 test t_linux linux
 test t_process linux process
 test t_base64 base64
 test t_shake shake
 test t_mldsa mldsa shake
+test t_rs256 base64 rs256

@@ -1,0 +1,525 @@
+//! RSA falls to a large quantum computer, so this unit is for logins that live for minutes, and what has to be believed for longer is signed with `mldsa`.
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+/// An RSA private key for RS256 signatures, with its numbers and Montgomery constants.
+pub struct Key {
+    n: Vec<u32>,
+    e: u32,
+    d: Vec<u32>,
+    k: usize,
+    m: u32,
+    r: Vec<u32>,
+    r2: Vec<u32>,
+}
+
+fn word_of(words: &[u32], index: usize) -> u32 {
+    let missing = 0u32;
+    words.get(index).copied().unwrap_or(missing)
+}
+
+fn put_word(words: &mut Vec<u32>, index: usize, value: u32) {
+    words.get_mut(index).map(|slot| *slot = value);
+}
+
+fn digest_prefix() -> [u8; 19] {
+    [
+        0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+        0x05, 0x00, 0x04, 0x20,
+    ]
+}
+
+fn padded(bytes: &[u8], total: usize) -> Vec<u8> {
+    let mut out = vec![0u8; total];
+    let start = total.saturating_sub(bytes.len());
+    bytes.iter().enumerate().for_each(|(index, &byte)| {
+        out.get_mut(start.saturating_add(index)).map(|slot| *slot = byte);
+    });
+    out
+}
+
+fn words_of_fixed(bytes: &[u8], k: usize) -> Vec<u32> {
+    let mut words = vec![0u32; k];
+    (0..k).for_each(|word_index| {
+        let base = bytes.len().saturating_sub(word_index.saturating_add(1).saturating_mul(4));
+        let first = bytes.get(base).copied().unwrap_or(0) as u32;
+        let second = bytes.get(base.saturating_add(1)).copied().unwrap_or(0) as u32;
+        let third = bytes.get(base.saturating_add(2)).copied().unwrap_or(0) as u32;
+        let fourth = bytes.get(base.saturating_add(3)).copied().unwrap_or(0) as u32;
+        let value = first
+            .wrapping_shl(24)
+            .wrapping_add(second.wrapping_shl(16))
+            .wrapping_add(third.wrapping_shl(8))
+            .wrapping_add(fourth);
+        put_word(&mut words, word_index, value);
+    });
+    words
+}
+
+fn bytes_of_words(words: &[u32], k: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    (0..k).rev().for_each(|word_index| {
+        let value = word_of(words, word_index);
+        out.push((value >> 24) as u8);
+        out.push((value >> 16) as u8);
+        out.push((value >> 8) as u8);
+        out.push(value as u8);
+    });
+    out
+}
+
+fn subtract_once_if_needed(n: &[u32], k: usize, words: &mut Vec<u32>, top: u32) {
+    let mut borrow: u64 = 0;
+    (0..k).for_each(|index| {
+        let difference = (word_of(words.as_slice(), index) as u64)
+            .wrapping_sub(word_of(n, index) as u64)
+            .wrapping_sub(borrow);
+        borrow = (difference >> 32) & 1;
+    });
+    if top >= borrow as u32 {
+        borrow = 0;
+        (0..k).for_each(|index| {
+            let difference = (word_of(words.as_slice(), index) as u64)
+                .wrapping_sub(word_of(n, index) as u64)
+                .wrapping_sub(borrow);
+            put_word(words, index, difference as u32);
+            borrow = (difference >> 32) & 1;
+        });
+    }
+}
+
+fn double_mod(n: &[u32], k: usize, value: &mut Vec<u32>) {
+    let mut carry: u32 = 0;
+    (0..k).for_each(|index| {
+        let current = word_of(value.as_slice(), index) as u64;
+        let doubled = current.wrapping_mul(2).wrapping_add(carry as u64);
+        put_word(value, index, doubled as u32);
+        carry = (doubled >> 32) as u32;
+    });
+    subtract_once_if_needed(n, k, value, carry);
+}
+
+fn cursor_byte(data: &[u8], at: &mut usize) -> Result<u8, String> {
+    match data.get(*at).copied() {
+        Some(byte) => {
+            *at = (*at).saturating_add(1);
+            Ok(byte)
+        }
+        None => Err("the key ends before its data".to_string()),
+    }
+}
+
+fn read_length(data: &[u8], at: &mut usize) -> Result<usize, String> {
+    let first = cursor_byte(data, at)?;
+    if first < 128 {
+        return Ok(first as usize);
+    }
+    let count = (first & 0x7f) as usize;
+    if count == 0 {
+        return Err("a length has zero bytes or is indefinite".to_string());
+    } else if count == 1 {
+        let byte = cursor_byte(data, at)? as usize;
+        if byte < 128 {
+            return Err("a length is not in its shortest form".to_string());
+        }
+        Ok(byte)
+    } else if count == 2 {
+        let first_byte = cursor_byte(data, at)? as usize;
+        let second_byte = cursor_byte(data, at)? as usize;
+        let value = first_byte.saturating_mul(256).saturating_add(second_byte);
+        if value < 256 {
+            return Err("a length is not in its shortest form".to_string());
+        }
+        Ok(value)
+    } else {
+        Err("a length has too many bytes".to_string())
+    }
+}
+
+fn read_with_tag<'a>(data: &'a [u8], at: &mut usize, tag: u8) -> Result<&'a [u8], String> {
+    let found = cursor_byte(data, at)?;
+    if found != tag {
+        return Err("the key has a tag it should not have".to_string());
+    }
+    let length = read_length(data, at)?;
+    let end = (*at).saturating_add(length);
+    if end > data.len() {
+        return Err("a length goes beyond the end of the key".to_string());
+    }
+    let start = *at;
+    *at = end;
+    Ok(data.get(start..end).unwrap_or(&[]))
+}
+
+fn finish(data: &[u8], at: usize) -> Result<(), String> {
+    if at == data.len() {
+        Ok(())
+    } else {
+        Err("there are bytes after the end of a list".to_string())
+    }
+}
+
+fn read_number<'a>(data: &'a [u8], at: &mut usize) -> Result<&'a [u8], String> {
+    let body = read_with_tag(data, at, 0x02)?;
+    let first = match body.first().copied() {
+        Some(byte) => byte,
+        None => return Err("a number is empty".to_string()),
+    };
+    if first >= 128 {
+        return Err("a number is negative".to_string());
+    }
+    if first != 0 {
+        return Ok(body);
+    }
+    if body.len() == 1 {
+        return Ok(body);
+    }
+    let second = body.get(1).copied().unwrap_or(0);
+    if second < 128 {
+        return Err("a number starts with a needless zero byte".to_string());
+    }
+    Ok(body.get(1..).unwrap_or(&[]))
+}
+
+fn check_version(version: &[u8]) -> Result<(), String> {
+    let zero: [u8; 1] = [0];
+    if version == zero.as_slice() {
+        Ok(())
+    } else {
+        Err("the key's version is not zero".to_string())
+    }
+}
+
+fn collect_numbers<'a>(data: &'a [u8], at: &mut usize) -> Result<Vec<&'a [u8]>, String> {
+    let mut numbers: Vec<&'a [u8]> = Vec::new();
+    (0..9).try_for_each(|_| -> Result<(), String> {
+        let body = read_number(data, at)?;
+        numbers.push(body);
+        Ok(())
+    })?;
+    Ok(numbers)
+}
+
+fn parse_pkcs1(der: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+    let mut outer_at = 0usize;
+    let sequence = read_with_tag(der, &mut outer_at, 0x30)?;
+    finish(der, outer_at)?;
+    let mut list_at = 0usize;
+    let numbers = collect_numbers(sequence, &mut list_at)?;
+    finish(sequence, list_at)?;
+    let version = numbers.get(0).copied().unwrap_or(&[]);
+    check_version(version)?;
+    let n = numbers.get(1).copied().unwrap_or(&[]);
+    let e = numbers.get(2).copied().unwrap_or(&[]);
+    let d = numbers.get(3).copied().unwrap_or(&[]);
+    Ok((n.to_vec(), e.to_vec(), d.to_vec()))
+}
+
+fn parse_algorithm(algorithm: &[u8]) -> Result<(), String> {
+    let mut at = 0usize;
+    let oid = read_with_tag(algorithm, &mut at, 0x06)?;
+    let rsa_oid: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+    if oid != rsa_oid.as_slice() {
+        return Err("the key's algorithm is not RSA".to_string());
+    }
+    let parameters = read_with_tag(algorithm, &mut at, 0x05)?;
+    if !parameters.is_empty() {
+        return Err("the key's algorithm parameters are not empty".to_string());
+    }
+    finish(algorithm, at)
+}
+
+fn parse_pkcs8(der: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+    let mut outer_at = 0usize;
+    let sequence = read_with_tag(der, &mut outer_at, 0x30)?;
+    finish(der, outer_at)?;
+    let mut list_at = 0usize;
+    let version = read_number(sequence, &mut list_at)?;
+    check_version(version)?;
+    let algorithm = read_with_tag(sequence, &mut list_at, 0x30)?;
+    parse_algorithm(algorithm)?;
+    let octets = read_with_tag(sequence, &mut list_at, 0x04)?;
+    finish(sequence, list_at)?;
+    parse_pkcs1(octets)
+}
+
+fn begin_name(line: &str) -> Result<&'static str, String> {
+    let rsa = "-----BEGIN RSA PRIVATE KEY-----";
+    let pkcs8 = "-----BEGIN PRIVATE KEY-----";
+    if line == rsa {
+        Ok("RSA PRIVATE KEY")
+    } else if line == pkcs8 {
+        Ok("PRIVATE KEY")
+    } else {
+        Err("the key is not a private key".to_string())
+    }
+}
+
+fn end_name(line: &str) -> Result<&'static str, String> {
+    let rsa = "-----END RSA PRIVATE KEY-----";
+    let pkcs8 = "-----END PRIVATE KEY-----";
+    if line == rsa {
+        Ok("RSA PRIVATE KEY")
+    } else if line == pkcs8 {
+        Ok("PRIVATE KEY")
+    } else {
+        Err("the key has no ending line".to_string())
+    }
+}
+
+fn key_words(n_magnitude: &[u8]) -> Result<usize, String> {
+    match n_magnitude.len() {
+        256 => Ok(64usize),
+        384 => Ok(96usize),
+        512 => Ok(128usize),
+        _ => Err("the key's n is not 2048, 3072 or 4096 bits".to_string()),
+    }
+}
+
+fn check_n_bits(n_magnitude: &[u8]) -> Result<(), String> {
+    let top = n_magnitude.first().copied().unwrap_or(0);
+    if top < 128 {
+        Err("the key's n is not 2048, 3072 or 4096 bits".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn check_n_odd(n_magnitude: &[u8]) -> Result<(), String> {
+    let last = n_magnitude.last().copied().unwrap_or(0);
+    if last & 1 == 0 {
+        Err("the key's n is even".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn parse_e(e_magnitude: &[u8]) -> Result<u32, String> {
+    if e_magnitude.len() > 4 {
+        return Err("the key's e is too large".to_string());
+    }
+    let mut e: u32 = 0;
+    e_magnitude.iter().for_each(|&byte| {
+        e = e.wrapping_mul(256).wrapping_add(byte as u32);
+    });
+    if e < 3 || e % 2 == 0 {
+        return Err("the key's e is not an odd number from 3 to 4294967295".to_string());
+    }
+    Ok(e)
+}
+
+fn check_d(n_words: &[u32], d_magnitude: &[u8], k: usize) -> Result<Vec<u32>, String> {
+    let total = k.saturating_mul(4);
+    if d_magnitude.len() > total {
+        return Err("the key's d is not less than n".to_string());
+    }
+    let zero: [u8; 1] = [0];
+    if d_magnitude == zero.as_slice() {
+        return Err("the key's d is zero".to_string());
+    }
+    let d_padded = padded(d_magnitude, total);
+    let d_words = words_of_fixed(d_padded.as_slice(), k);
+    let mut borrow: u64 = 0;
+    (0..k).for_each(|index| {
+        let difference = (word_of(d_words.as_slice(), index) as u64)
+            .wrapping_sub(word_of(n_words, index) as u64)
+            .wrapping_sub(borrow);
+        borrow = (difference >> 32) & 1;
+    });
+    if borrow == 0 {
+        return Err("the key's d is not less than n".to_string());
+    }
+    Ok(d_words)
+}
+
+fn build_key(n_magnitude: &[u8], e_magnitude: &[u8], d_magnitude: &[u8]) -> Result<Key, String> {
+    let k = key_words(n_magnitude)?;
+    check_n_bits(n_magnitude)?;
+    check_n_odd(n_magnitude)?;
+    let e = parse_e(e_magnitude)?;
+    let n_words = words_of_fixed(n_magnitude, k);
+    let d_words = check_d(n_words.as_slice(), d_magnitude, k)?;
+    let n0 = word_of(n_words.as_slice(), 0);
+    let mut y: u32 = 1;
+    (0..5).for_each(|_| {
+        let factor = 2u32.wrapping_sub(n0.wrapping_mul(y));
+        y = y.wrapping_mul(factor);
+    });
+    let m = 0u32.wrapping_sub(y);
+    let mut r_words = vec![0u32; k];
+    put_word(&mut r_words, 0, 1);
+    (0..k.saturating_mul(32)).for_each(|_| {
+        double_mod(n_words.as_slice(), k, &mut r_words);
+    });
+    let mut r2_words = vec![0u32; k];
+    put_word(&mut r2_words, 0, 1);
+    (0..k.saturating_mul(64)).for_each(|_| {
+        double_mod(n_words.as_slice(), k, &mut r2_words);
+    });
+    Ok(Key { n: n_words, e, d: d_words, k, m, r: r_words, r2: r2_words })
+}
+
+fn cleaned_lines(pem: &str) -> Vec<&str> {
+    let mut cleaned: Vec<&str> = Vec::new();
+    pem.split('\n').for_each(|raw| {
+        cleaned.push(raw.strip_suffix("\r").unwrap_or(raw));
+    });
+    cleaned
+}
+
+fn last_line_index(lines: &[&str], start: usize) -> usize {
+    lines.iter().enumerate().skip(start).fold(start, |end, (index, line)| {
+        if line.is_empty() {
+            end
+        } else {
+            index
+        }
+    })
+}
+
+fn joined_base64(lines: &[&str], start: usize, end: usize) -> Result<String, String> {
+    let mut joined = String::new();
+    (start.saturating_add(1)..end).try_for_each(|index| -> Result<(), String> {
+        let line = lines.get(index).copied().unwrap_or("");
+        if line.len() > 64 {
+            return Err("a line of the key is too long".to_string());
+        }
+        if line.is_empty() {
+            return Err("a line of the key is blank".to_string());
+        }
+        joined.push_str(line);
+        Ok(())
+    })?;
+    Ok(joined)
+}
+
+fn parse_for_name(name: &str, bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+    if name == "RSA PRIVATE KEY" {
+        parse_pkcs1(bytes)
+    } else {
+        parse_pkcs8(bytes)
+    }
+}
+
+impl Key {
+    /// Reads a private key in PKCS#1 or PKCS#8 PEM form, or says what is wrong with it.
+    pub fn read(pem: &str) -> Result<Key, String> {
+        let cleaned = cleaned_lines(pem);
+        let start = match cleaned.iter().position(|line| !line.is_empty()) {
+            Some(index) => index,
+            None => return Err("the key is empty".to_string()),
+        };
+        let end = last_line_index(cleaned.as_slice(), start);
+        let first_line = cleaned.get(start).copied().unwrap_or("");
+        let last_line = cleaned.get(end).copied().unwrap_or("");
+        let first = begin_name(first_line)?;
+        let last = end_name(last_line)?;
+        if first != last {
+            return Err("the key's names differ".to_string());
+        }
+        let joined = joined_base64(cleaned.as_slice(), start, end)?;
+        let bytes = match base64::decode(joined.as_str()) {
+            Some(bytes) => bytes,
+            None => return Err("the key is not base64".to_string()),
+        };
+        let (n, e, d) = parse_for_name(first, bytes.as_slice())?;
+        build_key(n.as_slice(), e.as_slice(), d.as_slice())
+    }
+
+    fn product(&self, a: &[u32], b: &[u32]) -> Vec<u32> {
+        let k = self.k;
+        let mut t = vec![0u32; k.saturating_add(2)];
+        (0..k).for_each(|i| {
+            let bi = word_of(b, i) as u64;
+            let mut carry: u64 = 0;
+            (0..k).for_each(|j| {
+                let current = word_of(t.as_slice(), j) as u64;
+                let added = current
+                    .wrapping_add((word_of(a, j) as u64).wrapping_mul(bi))
+                    .wrapping_add(carry);
+                put_word(&mut t, j, added as u32);
+                carry = added >> 32;
+            });
+            let high = word_of(t.as_slice(), k) as u64;
+            let added = high.wrapping_add(carry);
+            put_word(&mut t, k, added as u32);
+            put_word(&mut t, k.saturating_add(1), (added >> 32) as u32);
+            let low = word_of(t.as_slice(), 0) as u64;
+            let q = low.wrapping_mul(self.m as u64) as u32;
+            let q64 = q as u64;
+            let added = low.wrapping_add(q64.wrapping_mul(word_of(self.n.as_slice(), 0) as u64));
+            let mut carry = added >> 32;
+            (1..k).for_each(|j| {
+                let current = word_of(t.as_slice(), j) as u64;
+                let added = current
+                    .wrapping_add(q64.wrapping_mul(word_of(self.n.as_slice(), j) as u64))
+                    .wrapping_add(carry);
+                put_word(&mut t, j.saturating_sub(1), added as u32);
+                carry = added >> 32;
+            });
+            let high = word_of(t.as_slice(), k) as u64;
+            let added = high.wrapping_add(carry);
+            put_word(&mut t, k.saturating_sub(1), added as u32);
+            let top = word_of(t.as_slice(), k.saturating_add(1)).wrapping_add((added >> 32) as u32);
+            put_word(&mut t, k, top);
+        });
+        let top = word_of(t.as_slice(), k);
+        subtract_once_if_needed(self.n.as_slice(), k, &mut t, top);
+        let mut out = vec![0u32; k];
+        (0..k).for_each(|index| {
+            put_word(&mut out, index, word_of(t.as_slice(), index));
+        });
+        out
+    }
+
+    fn bit_step(&self, result: &[u32], base_montgomery: &[u32], is_one: bool) -> Vec<u32> {
+        let squared = self.product(result, result);
+        if is_one {
+            self.product(squared.as_slice(), base_montgomery)
+        } else {
+            squared.to_vec()
+        }
+    }
+
+    fn power(&self, base: &[u32], exponent: &[u32]) -> Vec<u32> {
+        let base_montgomery = self.product(base, self.r2.as_slice());
+        let mut result = self.r.clone();
+        let top = (0..self.k)
+            .rev()
+            .find(|&index| word_of(exponent, index) != 0)
+            .unwrap_or(0);
+        (0..=top).rev().for_each(|index| {
+            let value = word_of(exponent, index);
+            (0..32).rev().for_each(|bit| {
+                let is_one = (value.wrapping_shr(bit as u32) & 1) == 1;
+                result = self.bit_step(result.as_slice(), base_montgomery.as_slice(), is_one);
+            });
+        });
+        let mut one = vec![0u32; self.k];
+        put_word(&mut one, 0, 1);
+        self.product(result.as_slice(), one.as_slice())
+    }
+
+    /// Signs a SHA-256 `digest` with RSASSA-PKCS1-v1_5 and RS256, or says the key's parts disagree.
+    pub fn sign(&self, digest: &[u8; 32]) -> Result<Vec<u8>, String> {
+        let payload = self.k.saturating_mul(4);
+        let mut text: Vec<u8> = Vec::new();
+        text.push(0u8);
+        text.push(1u8);
+        text.extend_with_copies(0xffu8, payload.saturating_sub(54));
+        text.push(0u8);
+        text.extend_from_bytes(digest_prefix().as_slice());
+        text.extend_from_bytes(digest.as_slice());
+        let x = words_of_fixed(text.as_slice(), self.k);
+        let signature = self.power(x.as_slice(), self.d.as_slice());
+        let mut exponent = vec![0u32; self.k];
+        put_word(&mut exponent, 0, self.e);
+        let check = self.power(signature.as_slice(), exponent.as_slice());
+        let check_bytes = bytes_of_words(check.as_slice(), self.k);
+        if check_bytes == text {
+            Ok(bytes_of_words(signature.as_slice(), self.k))
+        } else {
+            Err("the parts of this key don't belong together".to_string())
+        }
+    }
+}

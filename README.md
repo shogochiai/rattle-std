@@ -10,6 +10,8 @@ unit `linux` declares of Linux's calls. The repository is kept by luci.rt, which
 change. `docs/reference.md` lists the requirements and `docs/rules.md` the rules.
 
 The unit `mldsa` gives signatures that hold against quantum computers, ML-DSA-87 of FIPS 204.
+The unit `rs256` makes the signature with which a program logs in at GitHub as an App, and nothing that has to be believed for longer than minutes should rest on it.
+RSA falls to a large quantum computer, so this unit is for logins that live for minutes, and what has to be believed for longer is signed with `mldsa`.
 
 ## Build with it
 
