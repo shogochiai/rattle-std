@@ -457,3 +457,71 @@ text: A key file is a line `-----BEGIN NAME-----`, lines of base64 of at most 64
   file's text in a row of 16 characters.
 tests: t_rs256::a_longer_key_in_the_other_form, t_rs256::lines_may_end_in_two_ways,
   t_rs256::broken_keys_are_refused
+
+[REQ_JSON_READ]
+title: Reading JSON
+text: `Json` is null, a boolean, a number as written, a text, a list or an object with names and values in text
+  order; `get` gives what an object has under a name and nothing for a missing name or another kind, `items`
+  gives a list's items and an empty slice for another kind, `text` gives a text's text, `whole` gives a number
+  written with digits alone that fits in `u64` (0, 10 and 18446744073709551615, but none for 18446744073709551616,
+  -1, 1.0, 1e3 or "1"), and `yes` gives a boolean's truth; each gives nothing for another kind. `read` reads one
+  value with blanks around it, where blanks are space, tab, newline and carriage return and may stand before and
+  after every value, name, bracket, colon and comma; it reads the two examples of RFC 8259 section 13, including
+  Image Width 800, Title "View from 15th Floor", Thumbnail Url
+  "http://www.example.com/image/481989943", Animated false, IDs 116, 943, 234, 38793, and a list of two items
+  whose first Latitude is the number written "37.7668" and Address is "", and whose second Zip is "94085". It
+  reads every kind of value (null, true, false, 0, -0, 10, 1.5, -122.026020, 1e5, 1E+5, 1.25e-7, "", "é😀",
+  [], {}, [[],{}], {"b":[1,"x",null],"a":{"b":true}}) alone and with blanks of all four kinds wherever they may
+  stand. Numbers have an optional -, 0 alone or nonzero digits, an optional . and digits, and an optional e or E
+  with optional sign and digits; where a digit is required and missing, the error is "a digit is missing" at that
+  byte. Thus 01 reads as 0 with something following at byte 1, and -01 reads as -0 with something following at byte
+  2. A value begins with null, true, false, a number, a text, [ or {; at the end the error is "a value is
+  missing" at the length, and with anything else it is "no value begins like this" at that byte. A text is read
+  as in REQ_JSON_TEXTS; any byte after the value and its blanks is "something follows the value" at the first
+  such byte. A list is [] or values with commas and ]; after a value anything but a comma or ] is "a comma or the
+  end is missing" at that byte, and after a comma a value must follow. An object is {} or names, colons and values
+  with commas and }; a missing name is "a name is missing", a missing colon is "a colon is missing", a missing
+  comma or } is "a comma or the end is missing" at the byte where it should stand, and a repeated name is "a name
+  comes twice" at the opening " of the second one, comparing names after their escapes. An error is "byte N: " and
+  one of the sentences here or in REQ_JSON_TEXTS, counts bytes from 0 also after a multibyte character, and shows
+  nothing of the text. A list or object can stand in at
+  most 99 others: the bracket opening the 101st level is "too many lists and objects inside each other" at that
+  byte; 100 brackets [ and ] are read and written again, 101 [ or a million [ fail at byte 100, and 101 {"a": fail
+  at byte 500. An object of 20,000 different names is read and get finds the last; a text of 200,000 characters
+  with every tenth an escape comes back. The cases checked by other_texts_are_refused are: empty and blank texts,
+  [, nul, True, .5, +1, NaN, 'a', ], a leading FEFF or A0, [}, [1,], {"a":}, 01, 0x1, 1 2, [1]], nullx, "a" // b,
+  -, -a, 1., 1e, 1e+, "a, a raw newline in a text, "a\, "\x", "\u12g4", "\u12", [1, [1 2], {"a":1, {"a":1 "b":2},
+  {, {a:1}, {"a":1,}, {"a"}, {"a":1,"b":2,"a":3} and {"a":1,"\u0061":2}, each with its byte number and sentence.
+tests: t_json::the_examples_of_the_rfc, t_json::each_kind_of_value,
+  t_json::texts_and_their_escapes, t_json::other_texts_are_refused, t_json::deep_and_large
+
+[REQ_JSON_TEXTS]
+title: JSON texts
+text: A JSON text begins with `"`, ends at the next `"` that isn't escaped, and holds a character below 32 only as
+  an escape. If the text ends before the closing quote, the error is "a text has no end" at its length; a
+  character below 32 is "a control character in a text" at that byte. The escapes are \" \\ \/ \b \f \n \r \t
+  and \u followed by exactly four hexadecimal digits, small or large; anything else after a \ is "no such
+  escape" at the \. Thus the text "\"\\\/\b\f\n\r\t" reads as the eight characters " \ / backspace formfeed
+  newline carriage return tab and is written "\"\\/\u0008\u000c\n\r\t". "\u0041\u00e9\u00C9" reads AéÉ. A \u
+  unit D800 to DBFF is a first half and DC00 to DFFF a second; a first half and right behind it a \u with a
+  second half become one character, so "\ud83d\ude00" reads 😀. A half that stands alone becomes U+FFFD and what
+  follows is read as if it were not there: "\ud83d" is U+FFFD, "\ud83dA" and "\ud83d\u0041" are U+FFFD then A,
+  "\ude00\ud83d" is two U+FFFD, and "\ud83d\ud83d\ude00" is U+FFFD then 😀. "\u0000\u001f\u007f" reads NUL,
+  U+001F and U+007F, and is written with \u0000, \u001f and U+007F itself. A malformed escape after an unpaired
+  first half is still "no such escape" at its \. The other refused texts in REQ_JSON_READ are checked by
+  other_texts_are_refused.
+tests: t_json::texts_and_their_escapes, t_json::other_texts_are_refused
+
+[REQ_JSON_WRITE]
+title: Writing JSON
+text: `write` writes a value with no blanks, a Number as it stands, null for Null, true or false for Bool, a list
+  as [items] and an object as {names and values} in their order, with a comma between items or members and a
+  colon between a name and its value. In a text or name `"` becomes \", `\` becomes \\, newline, carriage return
+  and tab become \n, \r and \t, every other character below 32 becomes \u00 and two lowercase hexadecimal
+  digits, and every other character stays as it is. So read gives back every value and write gives back the same
+  text without blanks for each of null, true, false, 0, -0, 10, 1.5, -122.026020, 1e5, 1E+5, 1.25e-7, "", "é😀",
+  [], {}, [[],{}] and {"b":[1,"x",null],"a":{"b":true}}, also when blanks of any kind surround them, and the eight
+  escaped characters are
+  written with \" \\/ \u0008 \u000c \n \r \t; U+0000, U+001F and U+007F are written as \u0000, \u001f and U+007F
+  itself.
+tests: t_json::each_kind_of_value, t_json::texts_and_their_escapes

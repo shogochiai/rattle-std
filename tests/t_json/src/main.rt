@@ -1,0 +1,340 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn main() {
+    the_examples_of_the_rfc();
+    each_kind_of_value();
+    texts_and_their_escapes();
+    other_texts_are_refused();
+    deep_and_large();
+}
+
+fn said(text: &str) -> String {
+    match json::read(text) {
+        Ok(value) => json::write(&value),
+        Err(error) => error,
+    }
+}
+
+fn structural(character: char) -> bool {
+    match character {
+        '{' | '}' | '[' | ']' | ':' | ',' => true,
+        _ => false,
+    }
+}
+
+fn spaced(text: &str, blank: char) -> String {
+    let mut out = String::new();
+    out.push(blank);
+    let mut in_string = false;
+    for character in text.chars() {
+        if character == '"' {
+            in_string = !in_string;
+            out.push(character);
+        } else if !in_string && structural(character) {
+            out.push(blank);
+            out.push(character);
+            out.push(blank);
+        } else {
+            out.push(character);
+        }
+    }
+    out.push(blank);
+    out
+}
+
+fn the_examples_of_the_rfc() {
+    let first = "{\"Image\":{\"Width\":800,\"Height\":600,\"Title\":\"View from 15th Floor\",\"Thumbnail\":{\"Url\":\"http://www.example.com/image/481989943\",\"Height\":125,\"Width\":\"100\"},\"Animated\":false,\"IDs\":[116,943,234,38793]}}";
+    let object = json::read(first).unwrap();
+    let image = object.get("Image").unwrap();
+    assert!(image.get("Width").unwrap().whole() == Some(800));
+    assert!(json::write(image.get("Width").unwrap()) == "800");
+    assert!(image.get("Title").unwrap().text() == Some("View from 15th Floor"));
+    let thumbnail = image.get("Thumbnail").unwrap();
+    assert!(thumbnail.get("Url").unwrap().text() == Some("http://www.example.com/image/481989943"));
+    assert!(image.get("Animated").unwrap().yes() == Some(false));
+    let ids = image.get("IDs").unwrap().items();
+    assert!(ids.len() == 4);
+    assert!(ids.get(0).unwrap().whole() == Some(116));
+    assert!(ids.get(1).unwrap().whole() == Some(943));
+    assert!(ids.get(2).unwrap().whole() == Some(234));
+    assert!(ids.get(3).unwrap().whole() == Some(38793));
+
+    let second = "[{\"precision\":\"zip\",\"Latitude\":37.7668,\"Longitude\":-122.3959,\"Address\":\"\",\"City\":\"San Francisco\",\"State\":\"CA\",\"Zip\":\"94107\",\"Country\":\"US\"},{\"precision\":\"zip\",\"Latitude\":37.371991,\"Longitude\":-122.026020,\"Address\":\"\",\"City\":\"Sunnyvale\",\"State\":\"CA\",\"Zip\":\"94085\",\"Country\":\"US\"}]";
+    let list = json::read(second).unwrap();
+    let items = list.items();
+    assert!(items.len() == 2);
+    let first_item = items.get(0).unwrap();
+    assert!(json::write(first_item.get("Latitude").unwrap()) == "37.7668");
+    assert!(first_item.get("Address").unwrap().text() == Some(""));
+    let second_item = items.get(1).unwrap();
+    assert!(second_item.get("Zip").unwrap().text() == Some("94085"));
+}
+
+fn each_kind_of_value() {
+    let samples = [
+        "null",
+        "true",
+        "false",
+        "0",
+        "-0",
+        "10",
+        "1.5",
+        "-122.026020",
+        "1e5",
+        "1E+5",
+        "1.25e-7",
+        "\"\"",
+        "\"é😀\"",
+        "[]",
+        "{}",
+        "[[],{}]",
+        "{\"b\":[1,\"x\",null],\"a\":{\"b\":true}}",
+    ];
+    let blanks = [' ', '\t', '\n', '\r'];
+    for sample in samples {
+        assert!(said(sample) == sample);
+        for blank in blanks {
+            let padded = spaced(sample, blank);
+            assert!(said(padded.as_str()) == sample);
+        }
+    }
+
+    let whole_cases: [(&str, Option<u64>); 10] = [
+        ("0", Some(0)),
+        ("10", Some(10)),
+        ("18446744073709551615", Some(18446744073709551615u64)),
+        ("18446744073709551616", None),
+        ("99999999999999999999", None),
+        ("-1", None),
+        ("1.0", None),
+        ("10.0", None),
+        ("1e3", None),
+        ("\"1\"", None),
+    ];
+    for case in whole_cases {
+        assert!(json::read(case.0).unwrap().whole() == case.1);
+    }
+    assert!(json::Json::Number("".to_string()).whole().is_none());
+    assert!(said("{\"a\":1,\"b\":2,\"c\":3}") == "{\"a\":1,\"b\":2,\"c\":3}");
+    assert!(said("{\"a\\\"b\\\\c\\nd\\re\\tf\\u0001g\":1}") == "{\"a\\\"b\\\\c\\nd\\re\\tf\\u0001g\":1}");
+    assert!(said("{\"\u{e9}\u{1f600}\":1}") == "{\"\u{e9}\u{1f600}\":1}");
+
+    assert!(json::read("true").unwrap().yes() == Some(true));
+    assert!(json::read("false").unwrap().yes() == Some(false));
+    assert!(json::read("\"x\"").unwrap().text() == Some("x"));
+    assert!(json::read("[]").unwrap().items().is_empty());
+    let filled = json::read("[1]").unwrap();
+    assert!(filled.items().len() == 1);
+    assert!(filled.items().get(0).unwrap().whole() == Some(1));
+
+    let null_value = json::read("null").unwrap();
+    assert!(null_value.get("a").is_none());
+    assert!(null_value.items().is_empty());
+    assert!(null_value.text().is_none());
+    assert!(null_value.whole().is_none());
+    assert!(null_value.yes().is_none());
+
+    let bool_value = json::read("true").unwrap();
+    assert!(bool_value.get("a").is_none());
+    assert!(bool_value.items().is_empty());
+    assert!(bool_value.text().is_none());
+    assert!(bool_value.whole().is_none());
+
+    let number_value = json::read("0").unwrap();
+    assert!(number_value.get("a").is_none());
+    assert!(number_value.items().is_empty());
+    assert!(number_value.text().is_none());
+    assert!(number_value.yes().is_none());
+
+    let text_value = json::read("\"x\"").unwrap();
+    assert!(text_value.get("a").is_none());
+    assert!(text_value.items().is_empty());
+    assert!(text_value.whole().is_none());
+    assert!(text_value.yes().is_none());
+
+    let list_value = json::read("[1]").unwrap();
+    assert!(list_value.get("a").is_none());
+    assert!(list_value.text().is_none());
+    assert!(list_value.whole().is_none());
+    assert!(list_value.yes().is_none());
+
+    let object_value = json::read("{\"a\":1}").unwrap();
+    assert!(object_value.get("b").is_none());
+    assert!(object_value.items().is_empty());
+    assert!(object_value.text().is_none());
+    assert!(object_value.whole().is_none());
+    assert!(object_value.yes().is_none());
+
+    let empty_object = json::read("{}").unwrap();
+    assert!(empty_object.get("a").is_none());
+}
+
+fn texts_and_their_escapes() {
+    let escapes = "\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"";
+    let eight = "\"\\/\u{8}\u{c}\n\r\t";
+    assert!(json::read(escapes).unwrap().text() == Some(eight));
+    assert!(said(escapes) == "\"\\\"\\\\/\\u0008\\u000c\\n\\r\\t\"");
+
+    let units = "\"\\u0041\\u00e9\\u00C9\"";
+    assert!(json::read(units).unwrap().text() == Some("AéÉ"));
+    assert!(said(units) == "\"AéÉ\"");
+
+    let pair = "\"\\ud83d\\ude00\"";
+    assert!(json::read(pair).unwrap().text() == Some("😀"));
+    assert!(said(pair) == "\"😀\"");
+
+    assert!(json::read("\"\\ud83d\"").unwrap().text() == Some("\u{FFFD}"));
+    assert!(json::read("\"\\ud83dA\"").unwrap().text() == Some("\u{FFFD}A"));
+    assert!(json::read("\"\\ud83d\\u0041\"").unwrap().text() == Some("\u{FFFD}A"));
+    assert!(json::read("\"\\ude00\\ud83d\"").unwrap().text() == Some("\u{FFFD}\u{FFFD}"));
+    assert!(json::read("\"\\ud83d\\ud83d\\ude00\"").unwrap().text() == Some("\u{FFFD}😀"));
+
+    let controls = "\"\\u0000\\u001f\\u007f\"";
+    let three = "\u{0}\u{1f}\u{7f}";
+    assert!(json::read(controls).unwrap().text() == Some(three));
+    assert!(said(controls) == "\"\\u0000\\u001f\u{7f}\"");
+    assert!(said("\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\u0008\\u0009\\u000a\\u000b\\u000c\\u000d\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"") == "\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\u0008\\t\\n\\u000b\\u000c\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"");
+
+    assert!(said("\"\\ud83d\\uE000\"") == "\"\u{FFFD}\u{E000}\"");
+    assert!(said("\"\\ud83d\\n\"") == "\"\u{FFFD}\\n\"");
+    assert!(said("\"\\ud83d\\u12g4\"") == "byte 7: no such escape");
+
+    assert!(said("\"\\\\a\"") == "\"\\\\a\"");
+    assert!(said("\"\\na\"") == "\"\\na\"");
+    assert!(said("\"\\ra\"") == "\"\\ra\"");
+    assert!(said("\"\\ta\"") == "\"\\ta\"");
+    assert!(said("\"a\\tb\"") == "\"a\\tb\"");
+    assert!(said("\"a\\\"b\"") == "\"a\\\"b\"");
+}
+
+fn other_texts_are_refused() {
+    let cases: [(&str, &str); 42] = [
+        ("", "byte 0: a value is missing"),
+        (" \t", "byte 2: a value is missing"),
+        ("[", "byte 1: a value is missing"),
+        ("nul", "byte 0: no value begins like this"),
+        ("True", "byte 0: no value begins like this"),
+        (".5", "byte 0: no value begins like this"),
+        ("+1", "byte 0: no value begins like this"),
+        ("NaN", "byte 0: no value begins like this"),
+        ("'a'", "byte 0: no value begins like this"),
+        ("]", "byte 0: no value begins like this"),
+        ("\u{feff}1", "byte 0: no value begins like this"),
+        ("\u{a0}1", "byte 0: no value begins like this"),
+        ("[}", "byte 1: no value begins like this"),
+        ("[1,]", "byte 3: no value begins like this"),
+        ("{\"a\":}", "byte 5: no value begins like this"),
+        ("01", "byte 1: something follows the value"),
+        ("0x1", "byte 1: something follows the value"),
+        ("1 2", "byte 2: something follows the value"),
+        ("[1]]", "byte 3: something follows the value"),
+        ("nullx", "byte 4: something follows the value"),
+        ("\"a\" // b", "byte 4: something follows the value"),
+        ("-", "byte 1: a digit is missing"),
+        ("-a", "byte 1: a digit is missing"),
+        ("1.", "byte 2: a digit is missing"),
+        ("1e", "byte 2: a digit is missing"),
+        ("1e+", "byte 3: a digit is missing"),
+        ("\"a", "byte 2: a text has no end"),
+        ("\"\n\"", "byte 1: a control character in a text"),
+        ("\"a\\", "byte 2: no such escape"),
+        ("\"\\x\"", "byte 1: no such escape"),
+        ("\"\\u12g4\"", "byte 1: no such escape"),
+        ("\"\\u12\"", "byte 1: no such escape"),
+        ("[1", "byte 2: a comma or the end is missing"),
+        ("[1 2]", "byte 3: a comma or the end is missing"),
+        ("{\"a\":1", "byte 6: a comma or the end is missing"),
+        ("{\"a\":1 \"b\":2}", "byte 7: a comma or the end is missing"),
+        ("{", "byte 1: a name is missing"),
+        ("{a:1}", "byte 1: a name is missing"),
+        ("{\"a\":1,}", "byte 7: a name is missing"),
+        ("{\"a\"}", "byte 4: a colon is missing"),
+        ("{\"a\":1,\"b\":2,\"a\":3}", "byte 13: a name comes twice"),
+        ("{\"a\":1,\"\\u0061\":2}", "byte 7: a name comes twice"),
+    ];
+    for case in cases {
+        assert!(said(case.0) == case.1);
+    }
+    assert!(said("\"secret\\x\"") == "byte 7: no such escape");
+    assert!(said("fals") == "byte 0: no value begins like this");
+    assert!(said("tru") == "byte 0: no value begins like this");
+    assert!(said("-01") == "byte 2: something follows the value");
+    assert!(said("-1.") == "byte 3: a digit is missing");
+    assert!(said("-1e") == "byte 3: a digit is missing");
+    assert!(said("0.") == "byte 2: a digit is missing");
+    assert!(said("0e") == "byte 2: a digit is missing");
+    assert!(said("[1,2 3]") == "byte 5: a comma or the end is missing");
+    assert!(said("[1,2") == "byte 4: a comma or the end is missing");
+    assert!(said("{\"a\":1,\"b\":2 \"c\":3}") == "byte 13: a comma or the end is missing");
+    assert!(said("{\"a\":1,\"b\":2") == "byte 12: a comma or the end is missing");
+    assert!(said("{\"\\x\":1}") == "byte 2: no such escape");
+    assert!(said("\"a\\x\"") == "byte 2: no such escape");
+    assert!(said("\"") == "byte 1: a text has no end");
+    assert!(said("\"a\n\"") == "byte 2: a control character in a text");
+    assert!(said("\"é\"x") == "byte 4: something follows the value");
+    assert!(said("\"é\n\"") == "byte 3: a control character in a text");
+    assert!(said("\"\\u") == "byte 1: no such escape");
+    assert!(said("\"\\ux\"") == "byte 1: no such escape");
+    assert!(said("\"\\u1x\"") == "byte 1: no such escape");
+    assert!(said("\"\\u12x\"") == "byte 1: no such escape");
+    assert!(said("\"\\u123x\"") == "byte 1: no such escape");
+    assert!(said("\"\\u1") == "byte 1: no such escape");
+    assert!(said("\"\\u12") == "byte 1: no such escape");
+    assert!(said("\"\\u123") == "byte 1: no such escape");
+    assert!(said("\"\\n") == "byte 3: a text has no end");
+}
+
+fn deep_and_large() {
+    let mut hundred = String::new();
+    for _ in 0..100 {
+        hundred.push('[');
+    }
+    for _ in 0..100 {
+        hundred.push(']');
+    }
+    assert!(said(hundred.as_str()) == hundred);
+
+    let mut too_deep = String::new();
+    for _ in 0..101 {
+        too_deep.push('[');
+    }
+    let deep_error = "byte 100: too many lists and objects inside each other";
+    assert!(said(too_deep.as_str()) == deep_error);
+
+    let mut million = String::new();
+    for _ in 0..1_000_000 {
+        million.push('[');
+    }
+    assert!(said(million.as_str()) == deep_error);
+
+    let mut objects = String::new();
+    for _ in 0..101 {
+        objects.push_str("{\"a\":");
+    }
+    assert!(said(objects.as_str()) == "byte 500: too many lists and objects inside each other");
+
+    let mut object = String::new();
+    object.push('{');
+    for index in 0..20_000usize {
+        if index > 0 {
+            object.push(',');
+        }
+        object.push_str(format!("\"k{index}\":{index}").as_str());
+    }
+    object.push('}');
+    let value = json::read(object.as_str()).unwrap();
+    assert!(value.get("k19999").unwrap().whole() == Some(19999));
+
+    let mut source = String::new();
+    source.push('"');
+    for index in 0..200_000usize {
+        if index % 10 == 9 {
+            source.push_str("\\n");
+        } else {
+            source.push('a');
+        }
+    }
+    source.push('"');
+    assert!(said(source.as_str()) == source);
+}
