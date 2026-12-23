@@ -20,8 +20,9 @@ or excluded for a reason, every function is proved, and every requirement has a 
 - Every file is in Rattle's Rust dialect: `#![targets("x86_64-linux")]` and `#![dialect(Rust)]` in the root module, and
   nothing else to prove by hand. There is no crate but Rattle's own library and the units above.
 - The library makes most of Linux's calls itself: see `std::os::linux`. Only the unit `linux` may declare the others, as
-  `safe fn` in an `unsafe extern "C"` block, with `#[link_name = "linux.CALL"]`. Nobody proves such a declaration, so it
-  has to be true of every call with any arguments, on any thread, and it says no more than that. Bytes that Linux only
+  `safe fn` in an `unsafe extern "C"` block, with `#[link_name = "linux.CALL"]`; it may also declare `poll`, since the
+  library's contract for it asks for a proof by hand. Nobody proves such a declaration, so it has to be true of every
+  call that its `requires` lets through, on any thread, and it says no more than that. Bytes that Linux only
   reads are a raw pointer or a `&`, since a bad address is an error and does no harm. What Linux writes is a `&mut`.
   There is no other `unsafe`, but for a call of the library's own functions that take over or replace a descriptor.
 - `a + b` has a path that panics if it overflows. Use `saturating_add` and the like, or `checked_add` where it matters.

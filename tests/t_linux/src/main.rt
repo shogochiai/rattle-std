@@ -7,6 +7,7 @@ use std::os::fd::AsRawFd;
 use linux::{End, Ended, Words};
 
 fn main() {
+    a_signal_ends_by_default();
     a_child_ends_with_its_code();
     the_work_comes_back_and_ends_with_127();
     only_the_calling_thread_goes_on();
@@ -23,6 +24,12 @@ fn main() {
     a_signal_kills_a_child();
     a_group_dies_together();
     the_dangerous_numbers_are_refused();
+    a_shell_ends_by_pipe_when_usual();
+    a_child_dies_with_its_thread();
+    a_terminal_has_a_number_and_size();
+    only_a_session_leader_takes_a_terminal();
+    a_nonterminal_is_not_a_terminal();
+    ready_reports_what_can_be_read();
 }
 
 fn a_child_ends_with_its_code() {
@@ -421,4 +428,149 @@ fn the_dangerous_numbers_are_refused() {
         assert!(linux::wait(child).err() == Some(22));
         assert!(linux::look(child).err() == Some(22));
     }
+}
+
+fn a_signal_ends_by_default() {
+    let _signals = std::signal::Signals::new(&[std::signal::Signal::Terminate]).unwrap();
+    let program = ["/bin/sh".to_string(), "-c".to_string(), "kill -TERM $$".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&[]).unwrap();
+    let blocked = linux::start(|| {
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::wait(blocked).unwrap().end == End::Exited(0));
+    let unblocked = linux::start(|| {
+        let code = linux::unblock_signals();
+        if code != 0 {
+            std::os::linux::exit_group(code as u8);
+        }
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::wait(unblocked).unwrap().end == End::Killed(15));
+}
+
+fn a_shell_ends_by_pipe_when_usual() {
+    let program = ["/bin/sh".to_string(), "-c".to_string(), "kill -PIPE $$".to_string()];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&[]).unwrap();
+    let inherited = linux::start(|| {
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::wait(inherited).unwrap().end == End::Exited(0));
+    let usual = linux::start(|| {
+        let code = linux::signal_as_usual(13);
+        if code != 0 {
+            std::os::linux::exit_group(code as u8);
+        }
+        let _ = linux::execute(&words, &names);
+        std::os::linux::exit_group(99);
+    }).unwrap();
+    assert!(linux::wait(usual).unwrap().end == End::Killed(13));
+}
+
+fn a_child_dies_with_its_thread() {
+    let (mut reader, writer) = io::pipe().unwrap();
+    let writer_fd = writer.as_raw_fd() as u32;
+    let thread = std::thread::spawn(move || {
+        let _writer = writer;
+        let program = ["/bin/sleep".to_string(), "1000".to_string()];
+        let words = Words::of(&program).unwrap();
+        let names = Words::of(&[]).unwrap();
+        let child = linux::start(|| {
+            let code = linux::die_with_parent(9);
+            let byte = [if code == 0 { 1u8 } else { 2u8 }];
+            std::os::linux::write(writer_fd, &byte);
+            if code != 0 {
+                std::os::linux::exit_group(code as u8);
+            }
+            let _ = linux::execute(&words, &names);
+            std::os::linux::exit_group(99);
+        }).unwrap();
+        let mut seen = [0u8; 1];
+        reader.read_exact(&mut seen).unwrap();
+        assert!(seen[0] == 1);
+        child
+    });
+    let child = thread.join().unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Killed(9));
+}
+
+fn a_terminal_has_a_number_and_size() {
+    let master = std::fs::OpenOptions::new().read(true).write(true).open("/dev/ptmx").unwrap();
+    let master_fd = master.as_raw_fd();
+    assert!(linux::unlock_terminal(master_fd) == 0);
+    let number = linux::terminal_number(master_fd).unwrap();
+    assert!(linux::set_size(master_fd, 101, 33) == 0);
+    let command = format!("stty size < /dev/pts/{number}");
+    let program = ["/bin/sh".to_string(), "-c".to_string(), command];
+    let words = Words::of(&program).unwrap();
+    let names = Words::of(&["PATH=/bin:/usr/bin".to_string()]).unwrap();
+    assert!(output_of(&words, &names) == b"33 101\n".to_vec());
+    drop(master);
+}
+
+fn only_a_session_leader_takes_a_terminal() {
+    let master = std::fs::OpenOptions::new().read(true).write(true).open("/dev/ptmx").unwrap();
+    let master_fd = master.as_raw_fd();
+    assert!(linux::unlock_terminal(master_fd) == 0);
+    let leader = linux::start(|| {
+        if std::os::linux::setsid() < 0 {
+            std::os::linux::exit_group(2);
+        }
+        let code = linux::take_terminal(master_fd);
+        if code != 0 {
+            std::os::linux::exit_group(code as u8);
+        }
+        let stream = std::os::linux::open(b"/dev/tty\0", 2, 0);
+        std::os::linux::exit_group(if stream >= 0 { 0 } else { 1 });
+    }).unwrap();
+    assert!(linux::wait(leader).unwrap().end == End::Exited(0));
+    let follower = linux::start(|| {
+        let code = linux::take_terminal(master_fd);
+        std::os::linux::exit_group(if code == 1 { 0 } else { 2 });
+    }).unwrap();
+    assert!(linux::wait(follower).unwrap().end == End::Exited(0));
+    drop(master);
+}
+
+fn a_nonterminal_is_not_a_terminal() {
+    let null = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null").unwrap();
+    let fd = null.as_raw_fd();
+    assert!(linux::unlock_terminal(fd) == 25);
+    assert!(linux::terminal_number(fd).err() == Some(25));
+    assert!(linux::take_terminal(fd) == 25);
+    assert!(linux::set_size(fd, 10, 5) == 25);
+    drop(null);
+}
+
+fn ready_reports_what_can_be_read() {
+    let (full_reader, mut full_writer) = io::pipe().unwrap();
+    full_writer.write_all(&[1u8]).unwrap();
+    let (empty_reader, empty_writer) = io::pipe().unwrap();
+    let (open_reader, _open_writer) = io::pipe().unwrap();
+    let full_fd = full_reader.as_raw_fd();
+    let empty_fd = empty_reader.as_raw_fd();
+    let open_fd = open_reader.as_raw_fd();
+    assert!(linux::ready(full_fd, empty_fd, 0) == (true, false));
+    assert!(linux::ready(empty_fd, full_fd, 0) == (false, true));
+
+    let started = std::time::Instant::now();
+    assert!(linux::ready(empty_fd, open_fd, 100) == (false, false));
+    assert!(started.elapsed() >= std::time::Duration::from_millis(50));
+
+    drop(empty_writer);
+    assert!(linux::ready(empty_fd, open_fd, 0) == (true, false));
+    assert!(linux::ready(-1, -1, 0) == (false, false));
+
+    let child = linux::start(|| {}).unwrap();
+    let pidfd = std::os::linux::pidfd_open(child as u32, 0);
+    assert!(pidfd >= 0);
+    assert!(linux::ready(pidfd as i32, -1, 1000) == (true, false));
+    unsafe {
+        std::os::linux::close(pidfd as u32);
+    }
+    assert!(linux::wait(child).unwrap().end == End::Exited(127));
 }

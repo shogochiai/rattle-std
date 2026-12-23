@@ -41,5 +41,37 @@ Killing processes
 
 Tests: t_linux::a_signal_kills_a_child, t_linux::a_group_dies_together, t_linux::the_dangerous_numbers_are_refused
 
+### REQ_LINUX_PARENT_ENDS
+
+A child when its thread ends
+
+`die_with_parent(9)` gives 0 in a child started by a thread. The child writes a byte into a pipe and runs `sleep 1000`; after the thread reads the byte and ends, `wait` gives `Killed(9)`.
+
+Tests: t_linux::a_child_dies_with_its_thread
+
+### REQ_LINUX_SIGNALS
+
+Signals as usual
+
+`signal_as_usual(13)` gives 0 and makes PIPE end a shell that sends itself PIPE, where before it exits 0. With SIGTERM blocked by `Signals::new`, a shell that sends itself TERM exits 0; after `unblock_signals()` gives 0, it ends by TERM (`Killed(15)`).
+
+Tests: t_linux::a_signal_ends_by_default, t_linux::a_shell_ends_by_pipe_when_usual
+
+### REQ_LINUX_TERMINALS
+
+Terminals
+
+`unlock_terminal` on a master opened from /dev/ptmx gives 0, `terminal_number` gives its number, and after `set_size(master, 101, 33)` gives 0, `stty size < /dev/pts/N` shows `33 101`. A child that leads a session and takes the terminal with `take_terminal` gets 0 and can open `/dev/tty`, while one that doesn't lead a session gets 1. On `/dev/null`, all four give 25.
+
+Tests: t_linux::a_terminal_has_a_number_and_size, t_linux::only_a_session_leader_takes_a_terminal, t_linux::a_nonterminal_is_not_a_terminal
+
+### REQ_LINUX_READY
+
+Waiting for descriptors
+
+`ready` says which of two descriptors can be read or has ended. With a pipe that has a byte beside an empty pipe, `ready(full, empty, 0)` gives `(true, false)` and `ready(empty, full, 0)` gives `(false, true)`. Two empty pipes give `(false, false)` after a 100 ms wait that lasts at least 50 ms. Once the empty pipe's writer is gone, that pipe beside the open one gives `(true, false)`, and two descriptors of -1 give `(false, false)`. A child's pidfd is ready when it ends, and `wait` gives `Exited(127)`.
+
+Tests: t_linux::ready_reports_what_can_be_read
+
 ## Exclusions (0)
 

@@ -15,6 +15,38 @@ mod raw {
 
         #[link_name = "linux.kill"]
         pub safe fn kill(number: i32, signal: u32) -> isize;
+
+        #[link_name = "linux.prctl"]
+        pub safe fn prctl(option: u32, value: usize) -> isize
+            requires { option ≡ 1 };
+
+        #[link_name = "linux.rt_sigaction"]
+        pub safe fn sigaction(signal: u32, action: &[u64; 4], before: Option<&mut [u64; 4]>, size: usize) -> isize
+            requires { (action.now ≡ [ 0, 0, 0, 0 ]) × (size ≡ 8) };
+
+        #[link_name = "linux.rt_sigprocmask"]
+        pub safe fn sigprocmask(how: u32, set: &[u8; 8], before: Option<&mut [u8; 8]>, size: usize) -> isize
+            requires { (how ≡ 2) × (set.now ≡ [ 0, 0, 0, 0, 0, 0, 0, 0 ]) × (size ≡ 8) };
+
+        #[link_name = "linux.ioctl"]
+        pub safe fn unlock(terminal: i32, request: u32, value: &i32) -> isize
+            requires { request ≡ 0x40045431 };
+
+        #[link_name = "linux.ioctl"]
+        pub safe fn number(terminal: i32, request: u32, value: &mut u32) -> isize
+            requires { request ≡ 0x80045430 };
+
+        #[link_name = "linux.ioctl"]
+        pub safe fn take(terminal: i32, request: u32, value: usize) -> isize
+            requires { (request ≡ 0x540e) × (value ≡ 0) };
+
+        #[link_name = "linux.ioctl"]
+        pub safe fn size(terminal: i32, request: u32, value: &[u16; 4]) -> isize
+            requires { request ≡ 0x5414 };
+
+        #[link_name = "linux.poll"]
+        pub safe fn poll(entries: &mut [u64; 2], count: u32, millis: i32) -> isize
+            requires { count ≡ 2 };
     }
 }
 
@@ -161,4 +193,57 @@ pub fn kill_group(leader: i32, signal: u32) -> i32 {
         return 22;
     }
     0i32.saturating_sub(raw::kill(0i32.saturating_sub(leader), signal) as i32)
+}
+
+/// Asks that this process gets `signal` when the thread that started it ends, giving 0 or an error's number.
+pub fn die_with_parent(signal: u32) -> i32 {
+    0i32.saturating_sub(raw::prctl(1, signal as usize) as i32)
+}
+
+/// Makes `signal` do again what it does by default, giving 0 or an error's number.
+pub fn signal_as_usual(signal: u32) -> i32 {
+    0i32.saturating_sub(raw::sigaction(signal, &[0u64, 0, 0, 0], None, 8) as i32)
+}
+
+/// Unblocks every signal in this thread, giving 0 or an error's number.
+pub fn unblock_signals() -> i32 {
+    0i32.saturating_sub(raw::sigprocmask(2, &[0u8, 0, 0, 0, 0, 0, 0, 0], None, 8) as i32)
+}
+
+/// Unlocks a terminal master so that its other end can be opened, giving 0 or an error's number.
+pub fn unlock_terminal(master: i32) -> i32 {
+    let value: i32 = 0;
+    0i32.saturating_sub(raw::unlock(master, 0x40045431, &value) as i32)
+}
+
+/// Gives the number of a terminal master's other end, or an error's number.
+pub fn terminal_number(master: i32) -> Result<u32, i32> {
+    let mut number: u32 = 0;
+    result_of(raw::number(master, 0x80045430, &mut number))?;
+    Ok(number)
+}
+
+/// Makes `stream` the terminal of this process's session, which this process leads, giving 0 or an error's
+/// number.
+pub fn take_terminal(stream: i32) -> i32 {
+    0i32.saturating_sub(raw::take(stream, 0x540e, 0) as i32)
+}
+
+/// Sets a terminal's size, giving 0 or an error's number.
+pub fn set_size(terminal: i32, columns: u16, rows: u16) -> i32 {
+    let size = [rows, columns, 0u16, 0u16];
+    0i32.saturating_sub(raw::size(terminal, 0x5414, &size) as i32)
+}
+
+/// Waits until one of two descriptors can be read or has ended, but no longer than `millis`, and says
+/// which. A descriptor below 0 is left out, and an error of Linux gives neither.
+pub fn ready(first: i32, second: i32, millis: i32) -> (bool, bool) {
+    let mut entries = [
+        (first as u32 as u64) | (1u64 << 32),
+        (second as u32 as u64) | (1u64 << 32),
+    ];
+    let answer = raw::poll(&mut entries, 2, millis);
+    let mask = ((answer as u64) >> 63).wrapping_sub(1);
+    let [first_entry, second_entry] = entries;
+    (((first_entry >> 48) & mask) != 0, ((second_entry >> 48) & mask) != 0)
 }
