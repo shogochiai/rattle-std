@@ -7,6 +7,7 @@ fn main() {
     signed_message_cases();
     wrong_signatures_are_refused();
     signature_form_rules();
+    any_message_and_any_change();
 }
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -267,4 +268,175 @@ fn signature_form_rules() {
     let mut too_many = signature.clone();
     too_many[4626] = 76u8;
     assert!(mldsa::Signature::read(too_many.as_slice()).is_none());
+}
+
+
+fn with_first_doubled(bytes: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    if let Some(first) = bytes.first() {
+        out.push(*first);
+    }
+    out.extend_from_bytes(bytes);
+    out
+}
+
+fn without_first(bytes: &[u8]) -> Vec<u8> {
+    bytes.get(1..).unwrap_or(&[]).to_vec()
+}
+
+fn any_message_and_any_change() {
+    for seed in 0..100u64 {
+        let mut source = chance::Chance::new(seed);
+        let mut key_bytes = [0u8; 32];
+        for slot in key_bytes.iter_mut() {
+            *slot = source.below(256) as u8;
+        }
+        let mut random = [0u8; 32];
+        for slot in random.iter_mut() {
+            *slot = source.below(256) as u8;
+        }
+        let context = source.bytes(255);
+        let message = source.bytes(300);
+
+        let private = mldsa::Private::new(&key_bytes);
+        let signature = match private.sign(context.as_slice(), message.as_slice(), &random) {
+            Some(value) => value,
+            None => {
+                assert!(false, "seed {} signing", seed);
+                return;
+            }
+        };
+        assert!(
+            private.public().verify(context.as_slice(), message.as_slice(), signature.as_slice()),
+            "seed {} key verify",
+            seed
+        );
+
+        let public_bytes = private.public().bytes().to_vec();
+        let readable = match mldsa::Public::read(public_bytes.as_slice()) {
+            Some(value) => value,
+            None => {
+                assert!(false, "seed {} public read", seed);
+                return;
+            }
+        };
+        assert!(
+            readable.verify(context.as_slice(), message.as_slice(), signature.as_slice()),
+            "seed {} readable verify",
+            seed
+        );
+
+        let changed_message = source.changed(message.as_slice());
+        assert!(
+            !private.public().verify(
+                context.as_slice(),
+                changed_message.as_slice(),
+                signature.as_slice()
+            ),
+            "seed {} changed message",
+            seed
+        );
+        let changed_context = source.changed(context.as_slice());
+        assert!(
+            !private.public().verify(
+                changed_context.as_slice(),
+                message.as_slice(),
+                signature.as_slice()
+            ),
+            "seed {} changed context",
+            seed
+        );
+        let changed_signature = source.changed(signature.as_slice());
+        assert!(
+            !private.public().verify(
+                context.as_slice(),
+                message.as_slice(),
+                changed_signature.as_slice()
+            ),
+            "seed {} changed signature",
+            seed
+        );
+
+        if message.first().is_some() {
+            let doubled_message = with_first_doubled(message.as_slice());
+            assert!(
+                !private.public().verify(
+                    context.as_slice(),
+                    doubled_message.as_slice(),
+                    signature.as_slice()
+                ),
+                "seed {} doubled message",
+                seed
+            );
+            let gone_message = without_first(message.as_slice());
+            assert!(
+                !private.public().verify(
+                    context.as_slice(),
+                    gone_message.as_slice(),
+                    signature.as_slice()
+                ),
+                "seed {} gone message",
+                seed
+            );
+        }
+        if context.first().is_some() {
+            let doubled_context = with_first_doubled(context.as_slice());
+            assert!(
+                !private.public().verify(
+                    doubled_context.as_slice(),
+                    message.as_slice(),
+                    signature.as_slice()
+                ),
+                "seed {} doubled context",
+                seed
+            );
+            let gone_context = without_first(context.as_slice());
+            assert!(
+                !private.public().verify(
+                    gone_context.as_slice(),
+                    message.as_slice(),
+                    signature.as_slice()
+                ),
+                "seed {} gone context",
+                seed
+            );
+        }
+        let doubled_signature = with_first_doubled(signature.as_slice());
+        assert!(
+            !private.public().verify(
+                context.as_slice(),
+                message.as_slice(),
+                doubled_signature.as_slice()
+            ),
+            "seed {} doubled signature",
+            seed
+        );
+        let gone_signature = without_first(signature.as_slice());
+        assert!(
+            !private.public().verify(
+                context.as_slice(),
+                message.as_slice(),
+                gone_signature.as_slice()
+            ),
+            "seed {} gone signature",
+            seed
+        );
+
+        let next_seed = seed.saturating_add(1);
+        let mut next_source = chance::Chance::new(next_seed);
+        let mut next_key_bytes = [0u8; 32];
+        for slot in next_key_bytes.iter_mut() {
+            *slot = next_source.below(256) as u8;
+        }
+        let next_private = mldsa::Private::new(&next_key_bytes);
+        assert!(
+            !next_private.public().verify(
+                context.as_slice(),
+                message.as_slice(),
+                signature.as_slice()
+            ),
+            "seed {} next key",
+            seed
+        );
+    }
 }

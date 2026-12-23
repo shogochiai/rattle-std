@@ -7,6 +7,7 @@ fn main() {
     all_lengths_at_once();
     parts_make_no_difference();
     portions_make_no_difference();
+    any_parts_and_any_portions();
 }
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -218,4 +219,101 @@ fn portions_make_no_difference() {
     let mut after = [0u8; 5];
     boundary.fill(&mut after);
     assert!(after.as_slice() == whole128.get(168..173).unwrap_or(&[]));
+}
+
+
+fn any_parts_and_any_portions() {
+    for seed in 0..500u64 {
+        let mut source = chance::Chance::new(seed);
+        let part_count = source.below(5) as usize;
+        let mut owned_parts: Vec<Vec<u8>> = Vec::new();
+        let mut joined: Vec<u8> = Vec::new();
+        for _ in 0..part_count {
+            let part = source.bytes(300);
+            for byte in part.iter() {
+                joined.push(*byte);
+            }
+            owned_parts.push(part);
+        }
+        let mut parts: Vec<&[u8]> = Vec::new();
+        for part in owned_parts.iter() {
+            parts.push(part.as_slice());
+        }
+        let number = source.below(601) as usize;
+        let one_list: [&[u8]; 1] = [joined.as_slice()];
+
+        let mut whole128 = shake::shake128(&parts);
+        let expected128 = whole128.take(number);
+        let mut listed128 = shake::shake128(&one_list);
+        let actual128 = listed128.take(number);
+        assert!(expected128 == actual128, "seed {} shake128 parts", seed);
+
+        let mut portioned128 = shake::shake128(&parts);
+        let mut gathered128: Vec<u8> = Vec::new();
+        while gathered128.len() < number {
+            let remaining = number.saturating_sub(gathered128.len());
+            let mut size = source.below(201) as usize;
+            if size > remaining {
+                size = remaining;
+            }
+            if source.below(2) == 0 {
+                let piece = portioned128.take(size);
+                for byte in piece.iter() {
+                    gathered128.push(*byte);
+                }
+            } else {
+                let mut piece = vec![0u8; size];
+                portioned128.fill(&mut piece);
+                for byte in piece.iter() {
+                    gathered128.push(*byte);
+                }
+            }
+        }
+        assert!(gathered128 == expected128, "seed {} shake128 portions", seed);
+
+        let mut whole256 = shake::shake256(&parts);
+        let expected256 = whole256.take(number);
+        let mut listed256 = shake::shake256(&one_list);
+        let actual256 = listed256.take(number);
+        assert!(expected256 == actual256, "seed {} shake256 parts", seed);
+
+        let mut portioned256 = shake::shake256(&parts);
+        let mut gathered256: Vec<u8> = Vec::new();
+        while gathered256.len() < number {
+            let remaining = number.saturating_sub(gathered256.len());
+            let mut size = source.below(201) as usize;
+            if size > remaining {
+                size = remaining;
+            }
+            if source.below(2) == 0 {
+                let piece = portioned256.take(size);
+                for byte in piece.iter() {
+                    gathered256.push(*byte);
+                }
+            } else {
+                let mut piece = vec![0u8; size];
+                portioned256.fill(&mut piece);
+                for byte in piece.iter() {
+                    gathered256.push(*byte);
+                }
+            }
+        }
+        assert!(gathered256 == expected256, "seed {} shake256 portions", seed);
+
+        if !joined.is_empty() {
+            let changed = source.changed(&joined);
+            let changed_list: [&[u8]; 1] = [changed.as_slice()];
+            let mut original128 = shake::shake128(&one_list);
+            let original_bytes128 = original128.take(16);
+            let mut changed128 = shake::shake128(&changed_list);
+            let changed_bytes128 = changed128.take(16);
+            assert!(original_bytes128 != changed_bytes128, "seed {} shake128 change", seed);
+
+            let mut original256 = shake::shake256(&one_list);
+            let original_bytes256 = original256.take(16);
+            let mut changed256 = shake::shake256(&changed_list);
+            let changed_bytes256 = changed256.take(16);
+            assert!(original_bytes256 != changed_bytes256, "seed {} shake256 change", seed);
+        }
+    }
 }

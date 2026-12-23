@@ -365,8 +365,10 @@ title: Parts and portions of a stream
 text: For both `shake128` and `shake256`, the input is all parts one behind the other: 300 bytes 0, 1, 2 and so on
   each modulo 251 as one part, as 300 parts of one byte and with empty parts between them give the same stream. The
   first 1000 bytes of a stream taken in portions of 0, 1, 2, 3 and so on bytes are the same as 1000 bytes in one
-  `take`, and `fill` and `take` in turns go through the same stream as one `take` of 1000 bytes.
-tests: t_shake::parts_make_no_difference, t_shake::portions_make_no_difference
+  `take`, and `fill` and `take` in turns go through the same stream as one `take` of 1000 bytes. The same holds for
+  any parts and any portions.
+tests: t_shake::parts_make_no_difference, t_shake::portions_make_no_difference,
+  t_shake::any_parts_and_any_portions
 [REQ_MLDSA_KEY]
 title: ML-DSA-87 keys (FIPS 204)
 text: `mldsa` makes an ML-DSA-87 key pair of FIPS 204 from 32 seed bytes, with a 2592-byte public key. The three
@@ -383,15 +385,18 @@ text: `mldsa` signs with ML-DSA-87 of FIPS 204. With the seed 0, 1, 2, ..., 31, 
   more than 75 hints, and all four verify under the key. The hundred seeds sign the empty message with empty context
   and zero random bytes, giving their stated combined digest. A
   context of 256 bytes gives None. The unit is not hardened against somebody who can measure how long signing takes.
-tests: t_mldsa::hundred_seeds, t_mldsa::signed_message_cases, t_mldsa::wrong_signatures_are_refused
+tests: t_mldsa::hundred_seeds, t_mldsa::signed_message_cases, t_mldsa::wrong_signatures_are_refused,
+  t_mldsa::any_message_and_any_change
 [REQ_MLDSA_VERIFY]
 title: ML-DSA-87 verification (FIPS 204)
 text: `mldsa` checks signatures with ML-DSA-87 of FIPS 204. All four signed cases verify under their key, and
   every one of the hundred signatures verifies under the public key made by `Public::read` from its bytes.
   Verification is false for another message, another context, a context whose part moved into the message, another
   key, a signature missing its last byte or having one more, a context of 256 bytes, and a signature with one bit
-  changed at every 97th byte.
-tests: t_mldsa::hundred_seeds, t_mldsa::signed_message_cases, t_mldsa::wrong_signatures_are_refused
+  changed at every 97th byte. For any message, context and key it is true for the signature that `sign` made, and
+  false once a byte of the message, the context or the signature is changed, doubled or gone.
+tests: t_mldsa::hundred_seeds, t_mldsa::signed_message_cases, t_mldsa::wrong_signatures_are_refused,
+  t_mldsa::any_message_and_any_change
 [REQ_MLDSA_FORM]
 title: ML-DSA-87 signature form (FIPS 204)
 text: `mldsa` reads a signature in the form of FIPS 204 section 6. `Signature::read` takes a right signature and

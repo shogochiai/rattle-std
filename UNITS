@@ -14,6 +14,6 @@ test t_base64 base64
 test t_dates dates
 test t_chance chance
 test t_json json
-test t_shake shake
-test t_mldsa mldsa shake
+test t_shake shake chance
+test t_mldsa mldsa shake chance
 test t_rs256 base64 rs256
