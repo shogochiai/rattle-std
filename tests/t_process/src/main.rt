@@ -1,0 +1,538 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+
+use linux::End;
+use process::Program;
+
+fn main() {
+    own_names_are_the_utf8_ones();
+    program_path_decisions();
+    the_folder_is_where_the_program_works();
+    the_names_are_the_programs_only_names();
+    bad_programs_are_refused();
+    the_surroundings_of_the_program();
+    a_program_ends_when_its_thread_ends();
+    a_started_program_has_its_number_and_group();
+    a_program_that_ends_with_127_is_started();
+    a_failed_start_names_what_failed();
+    descriptors_run_out_with_emfile();
+    decision_functions();
+    threads_start_programs_at_once();
+}
+
+fn program(words: &[&str], folder: &str, names: &[&str]) -> Program {
+    let mut word_list: Vec<String> = Vec::new();
+    for word in words {
+        word_list.push(word.to_string());
+    }
+    let mut name_list: Vec<String> = Vec::new();
+    for name in names {
+        name_list.push(name.to_string());
+    }
+    Program { words: word_list, folder: folder.to_string(), names: name_list }
+}
+
+fn temp_folder(tag: &str) -> String {
+    let path = format!("/tmp/rattle-process-{}-{tag}", std::process::id());
+    let _ = std::fs::remove_dir_all(path.as_str());
+    std::fs::create_dir_all(path.as_str()).unwrap();
+    path
+}
+
+fn write_file(path: &str, contents: &str, mode: u32) {
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn start_text(words: &[&str], folder: &str, names: &[&str]) -> (i32, String) {
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let prog = program(words, folder, names);
+    let child = process::start(&prog, &writer).unwrap();
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    let ended = linux::wait(child).unwrap();
+    assert!(ended.end == End::Exited(0));
+    (child, String::from_utf8(bytes).unwrap())
+}
+
+fn own_names_are_the_utf8_ones() {
+    let names = process::own_names();
+    let path = std::env::var("PATH").unwrap();
+    let wanted = format!("PATH={path}");
+    assert!(names.iter().any(|name| name == &wanted));
+    assert!(names.iter().all(|name| name.contains('=')));
+
+    let good = process::name_text(std::ffi::OsString::from("A"), std::ffi::OsString::from("one"));
+    assert!(good == Some("A=one".to_string()));
+    let empty = process::name_text(std::ffi::OsString::from("B"), std::ffi::OsString::from(""));
+    assert!(empty == Some("B=".to_string()));
+    let bad_name = process::name_text(
+        std::ffi::OsString::from_vec(vec![0xffu8]),
+        std::ffi::OsString::from("one"),
+    );
+    assert!(bad_name.is_none());
+    let bad_value = process::name_text(
+        std::ffi::OsString::from("A"),
+        std::ffi::OsString::from_vec(vec![0xfeu8]),
+    );
+    assert!(bad_value.is_none());
+    drop(names);
+}
+
+fn program_path_decisions() {
+    let folder = temp_folder("path");
+    let dir1 = format!("{folder}/one");
+    let dir2 = format!("{folder}/two");
+    let dir3 = format!("{folder}/three");
+    std::fs::create_dir_all(dir1.as_str()).unwrap();
+    std::fs::create_dir_all(dir2.as_str()).unwrap();
+    std::fs::create_dir_all(dir3.as_str()).unwrap();
+    std::fs::create_dir_all(format!("{dir1}/tool").as_str()).unwrap();
+    write_file(&format!("{dir2}/tool"), "not runnable\n", 0o644);
+    write_file(&format!("{dir3}/tool"), "#!/bin/sh\necho tool\n", 0o755);
+    write_file(&format!("{folder}/plain"), "#!/bin/sh\necho plain\n", 0o755);
+
+    let slash = process::program_path("a/b", &folder, &[]).unwrap();
+    assert!(slash == "a/b");
+    let absolute = process::program_path(
+        "tool",
+        &folder,
+        &[format!("PATH={dir1}:{dir2}:{dir3}")],
+    ).unwrap();
+    assert!(absolute == format!("{dir3}/tool"));
+    let relative = process::program_path(
+        "tool",
+        &folder,
+        &["PATH=one/two:two:three".to_string()],
+    ).unwrap();
+    assert!(relative == "three/tool");
+    let current = process::program_path("plain", &folder, &["PATH=".to_string()]).unwrap();
+    assert!(current == "plain");
+    let dotted = process::program_path("plain", &folder, &["PATH=.".to_string()]).unwrap();
+    assert!(dotted == "./plain");
+    let none = process::program_path("missing", &folder, &["PATH=.".to_string()]);
+    assert!(none.is_err());
+    assert!(none.unwrap_err().contains("missing"));
+    let absolute_missing = process::program_path(
+        "missing",
+        &folder,
+        &[format!("PATH={folder}/none")],
+    );
+    assert!(absolute_missing.is_err());
+    assert!(absolute_missing.unwrap_err().contains("missing"));
+    let first_of_two = process::program_path(
+        "plain",
+        &folder,
+        &[format!("PATH={folder}"), "PATH=.".to_string()],
+    ).unwrap();
+    assert!(first_of_two == format!("{folder}/plain"));
+    let relative_folder = process::program_path("tool", &folder, &["PATH=one".to_string()]);
+    assert!(relative_folder.is_err());
+    let no_path = process::program_path("missing", &folder, &["A=B".to_string()]);
+    assert!(no_path.is_err());
+    assert!(no_path.unwrap_err().contains("PATH"));
+    let path_names = vec!["A=B".to_string(), "PATH=/x".to_string(), "PATH=/y".to_string()];
+    let paths = process::path_text(&path_names);
+    assert!(paths == Some("/x"));
+    let no_path_names = vec!["A=B".to_string()];
+    assert!(process::path_text(&no_path_names).is_none());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn the_folder_is_where_the_program_works() {
+    let folder = temp_folder("folder");
+    write_file(&format!("{folder}/run.sh"), "#!/bin/sh\npwd\n", 0o755);
+    write_file(&format!("{folder}/relative.sh"), "#!/bin/sh\npwd\n", 0o755);
+    let (_, output) = start_text(&["./relative.sh"], &folder, &[]);
+    assert!(output == format!("{folder}\n"));
+    let (_, found) = start_text(&["run.sh"], &folder, &["PATH=."]);
+    assert!(found == format!("{folder}\n"));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn the_names_are_the_programs_only_names() {
+    let folder = temp_folder("names");
+    let (_, output) = start_text(
+        &["/usr/bin/env"],
+        &folder,
+        &["A=one", "B=two", "C="],
+    );
+    assert!(output == "A=one\nB=two\nC=\n");
+    let (_, shell) = start_text(
+        &["/bin/sh", "-c", "printf \"%s|%s|%s\" \"$A\" \"$B\" \"$C\""],
+        &folder,
+        &["A=one", "B=two", "C="],
+    );
+    assert!(shell == "one|two|");
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn bad_programs_are_refused() {
+    let folder = temp_folder("bad");
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let no_word = program(&[], &folder, &[]);
+    let error = process::start(&no_word, &writer).unwrap_err();
+    assert!(error.contains("word"));
+    drop(writer);
+    let mut empty = Vec::new();
+    reader.read_to_end(&mut empty).unwrap();
+    assert!(empty.is_empty());
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let zero_word = program(&["/bin/sh\0", "-c", "exit 0"], &folder, &[]);
+    let error = process::start(&zero_word, &writer).unwrap_err();
+    assert!(error.contains("zero"));
+    drop(writer);
+    let mut empty = Vec::new();
+    reader.read_to_end(&mut empty).unwrap();
+    assert!(empty.is_empty());
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let zero_later = program(&["/bin/sh", "-c", "exit 0\0"], &folder, &[]);
+    let error = process::start(&zero_later, &writer).unwrap_err();
+    assert!(error.contains("zero"));
+    drop(writer);
+    let mut empty = Vec::new();
+    reader.read_to_end(&mut empty).unwrap();
+    assert!(empty.is_empty());
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let zero_name = program(&["/bin/sh", "-c", "exit 0"], &folder, &["A=\0"]);
+    let error = process::start(&zero_name, &writer).unwrap_err();
+    assert!(error.contains("zero"));
+    drop(writer);
+    let mut empty = Vec::new();
+    reader.read_to_end(&mut empty).unwrap();
+    assert!(empty.is_empty());
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let missing = program(&["no_such_program_word"], &folder, &["PATH=."]);
+    let error = process::start(&missing, &writer).unwrap_err();
+    assert!(error.contains("no_such_program_word"));
+    drop(writer);
+    let mut empty = Vec::new();
+    reader.read_to_end(&mut empty).unwrap();
+    assert!(empty.is_empty());
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let no_path = program(&["no_such_program_word"], &folder, &[]);
+    let error = process::start(&no_path, &writer).unwrap_err();
+    assert!(error.contains("no_such_program_word") && error.contains("PATH"));
+    drop(writer);
+    let mut empty = Vec::new();
+    reader.read_to_end(&mut empty).unwrap();
+    assert!(empty.is_empty());
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let missing_folder = program(&["/bin/sh", "-c", "exit 0"], "/tmp/rattle-no-such-folder", &[]);
+    let error = process::start(&missing_folder, &writer).unwrap_err();
+    assert!(error.contains("/tmp/rattle-no-such-folder"));
+    drop(writer);
+    let mut empty = Vec::new();
+    reader.read_to_end(&mut empty).unwrap();
+    assert!(empty.is_empty());
+
+    let list = vec![
+        program(&["a"], &folder, &[]),
+        program(&["b"], &folder, &[]),
+    ];
+    drop(list);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn the_surroundings_of_the_program() {
+    let _signals = std::signal::Signals::new(&[std::signal::Signal::Terminate]).unwrap();
+    let folder = temp_folder("surround");
+    let (_, both) = start_text(
+        &["/bin/sh", "-c", "echo out; echo err >&2"],
+        &folder,
+        &[],
+    );
+    assert!(both == "out\nerr\n");
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let pipe_prog = program(&["/bin/sh", "-c", "kill -PIPE $$"], &folder, &[]);
+    let pipe_child = process::start(&pipe_prog, &writer).unwrap();
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert!(linux::wait(pipe_child).unwrap().end == End::Killed(13));
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let term_prog = program(&["/bin/sh", "-c", "kill -TERM $$"], &folder, &[]);
+    let term_child = process::start(&term_prog, &writer).unwrap();
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert!(linux::wait(term_child).unwrap().end == End::Killed(15));
+
+    let saved = std::os::linux::fcntl_dupfd_cloexec(0, 1030, 3);
+    assert!(saved >= 3);
+    let (mut stdin_reader, mut stdin_writer) = std::io::pipe().unwrap();
+    stdin_writer.write_all(b"data\n").unwrap();
+    let stdin_fd = stdin_reader.as_raw_fd();
+    unsafe {
+        std::os::linux::dup2(stdin_fd as u32, 0);
+    }
+    let extra = std::fs::OpenOptions::new().read(true).open("/dev/null").unwrap();
+    let command = "read x; printf '%s|%s|' \"$x\" \"$?\"; readlink /proc/$$/fd/0; printf 'fds='; ls /proc/$$/fd";
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let check_prog = program(
+        &["/bin/sh", "-c", command],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+    );
+    let check_child = process::start(&check_prog, &writer).unwrap();
+    unsafe {
+        std::os::linux::dup2(saved as u32, 0);
+        std::os::linux::close(saved as u32);
+    }
+    drop(stdin_writer);
+    drop(stdin_reader);
+    drop(extra);
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    let seen = String::from_utf8(bytes).unwrap();
+    assert!(seen == "|1|/dev/null\nfds=0\n1\n2\n");
+    assert!(linux::wait(check_child).unwrap().end == End::Exited(0));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_program_ends_when_its_thread_ends() {
+    let folder = temp_folder("threadend");
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let thread_folder = folder.clone();
+    let thread = std::thread::spawn(move || {
+        let prog = program(
+            &["/bin/sh", "-c", "sleep 1000 & echo $!; wait"],
+            &thread_folder,
+            &["PATH=/bin:/usr/bin"],
+        );
+        let child = process::start(&prog, &writer).unwrap();
+        drop(writer);
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            let count = reader.read(&mut byte).unwrap();
+            if count == 0 {
+                break;
+            }
+            line.push(byte[0]);
+            if byte[0] == b'\n' {
+                break;
+            }
+        }
+        let text = String::from_utf8(line).unwrap();
+        let grandchild = text.trim().parse::<i32>().unwrap();
+        (child, grandchild)
+    });
+    let (child, grandchild) = thread.join().unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Killed(9));
+    assert!(linux::kill(grandchild, 0) == 0);
+    assert!(linux::kill(grandchild, 9) == 0);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_started_program_has_its_number_and_group() {
+    let folder = temp_folder("number");
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let prog = program(
+        &["/bin/sh", "-c", "read a b c d e f rest < /proc/self/stat; echo \"$a $e $f\""],
+        &folder,
+        &[],
+    );
+    let child = process::start(&prog, &writer).unwrap();
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    let seen = String::from_utf8(bytes).unwrap();
+    assert!(child > 1);
+    assert!(seen == format!("{child} {child} {child}\n"));
+    let ended = linux::wait(child).unwrap();
+    assert!(ended.end == End::Exited(0));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_program_that_ends_with_127_is_started() {
+    let folder = temp_folder("127");
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let prog = program(&["/bin/sh", "-c", "exit 127"], &folder, &[]);
+    let child = process::start(&prog, &writer).unwrap();
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+    assert!(linux::wait(child).unwrap().end == End::Exited(127));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_failed_start_names_what_failed() {
+    let folder = temp_folder("failed");
+    let plain = format!("{folder}/plain");
+    write_file(&plain, "not a program\n", 0o755);
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let prog = program(&[plain.as_str()], &folder, &[]);
+    let error = process::start(&prog, &writer).unwrap_err();
+    assert!(error.contains("execute"));
+    assert!(error.contains("8"));
+    assert!(error.contains(plain.as_str()));
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+
+    let no_exec = format!("{folder}/noexec");
+    write_file(&no_exec, "#!/bin/sh\necho no\n", 0o644);
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let prog = program(&[no_exec.as_str()], &folder, &[]);
+    let error = process::start(&prog, &writer).unwrap_err();
+    assert!(error.contains("execute"));
+    assert!(error.contains("13"));
+    assert!(error.contains(no_exec.as_str()));
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+
+    let missing = format!("{folder}/missing");
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let prog = program(&[missing.as_str()], &folder, &[]);
+    let error = process::start(&prog, &writer).unwrap_err();
+    assert!(error.contains("execute"));
+    assert!(error.contains("2"));
+    assert!(error.contains(missing.as_str()));
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn exhaust_descriptors() -> Vec<std::fs::File> {
+    let mut files: Vec<std::fs::File> = Vec::new();
+    loop {
+        match std::fs::OpenOptions::new().read(true).open("/dev/null") {
+            Ok(file) => files.push(file),
+            Err(_) => return files,
+        }
+    }
+}
+
+fn descriptors_run_out_with_emfile() {
+    let folder = temp_folder("emfile");
+    let prog = program(&["/bin/sh", "-c", "exit 0"], &folder, &[]);
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut files = exhaust_descriptors();
+
+    let folder_error = process::start(&prog, &writer).unwrap_err();
+    assert!(folder_error.contains(folder.as_str()));
+    assert!(folder_error.contains("24"));
+
+    let one = files.pop().unwrap();
+    drop(one);
+    let pipe_error = process::start(&prog, &writer).unwrap_err();
+    assert!(pipe_error.contains("pipe"));
+    assert!(pipe_error.contains("24"));
+
+    let two = files.pop().unwrap();
+    let three = files.pop().unwrap();
+    drop(two);
+    drop(three);
+    let null_error = process::start(&prog, &writer).unwrap_err();
+    assert!(null_error.contains("/dev/null"));
+    assert!(null_error.contains("24"));
+
+    drop(files);
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn decision_functions() {
+    assert!(process::failure_of(-24) == 24);
+    assert!(process::failure_of(0) == 0);
+    assert!(process::failure_of(17) == 0);
+    assert!(process::parent_failure(123, 123) == 0);
+    assert!(process::parent_failure(1, 123) == 3);
+    assert!(process::first_failure(&[]) == None);
+    assert!(process::first_failure(&[0, 0, 0]) == None);
+    assert!(process::first_failure(&[0, 24, 13]) == Some((1, 24)));
+    assert!(process::first_failure(&[13, 24]) == Some((0, 13)));
+    assert!(process::step_name(0) == "setsid");
+    assert!(process::step_name(1) == "die_with_parent");
+    assert!(process::step_name(2) == "getppid");
+    assert!(process::step_name(3) == "signal_as_usual");
+    assert!(process::step_name(4) == "unblock_signals");
+    assert!(process::step_name(5) == "fchdir");
+    assert!(process::step_name(6) == "dup2");
+    assert!(process::step_name(7) == "dup2");
+    assert!(process::step_name(8) == "dup2");
+    assert!(process::step_name(9) == "execute");
+    assert!(process::step_name(10) == "unknown");
+}
+
+fn threads_start_programs_at_once() {
+    let folder = temp_folder("threads");
+    let first_barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let second_barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let first_folder = folder.clone();
+    let second_folder = folder.clone();
+    let first_b1 = first_barrier.clone();
+    let first_b2 = second_barrier.clone();
+    let second_b1 = first_barrier.clone();
+    let second_b2 = second_barrier.clone();
+    let first = std::thread::spawn(move || {
+        let (_reader, writer) = std::io::pipe().unwrap();
+        first_b1.wait();
+        let long_prog = program(&["/bin/sleep", "1000"], &first_folder, &[]);
+        let long_child = process::start(&long_prog, &writer).unwrap();
+        drop(writer);
+        first_b2.wait();
+        for _ in 0..3 {
+            let (mut reader, writer) = std::io::pipe().unwrap();
+            let quick = program(&["/bin/sh", "-c", "echo ok"], &first_folder, &[]);
+            let child = process::start(&quick, &writer).unwrap();
+            drop(writer);
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            assert!(bytes == b"ok\n");
+            assert!(linux::wait(child).unwrap().end == End::Exited(0));
+        }
+        long_child
+    });
+    let second = std::thread::spawn(move || {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        second_b1.wait();
+        let quick = program(&["/bin/sh", "-c", "echo ok"], &second_folder, &[]);
+        let child = process::start(&quick, &writer).unwrap();
+        second_b2.wait();
+        drop(writer);
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert!(bytes == b"ok\n");
+        assert!(linux::wait(child).unwrap().end == End::Exited(0));
+        for _ in 0..3 {
+            let (mut reader, writer) = std::io::pipe().unwrap();
+            let quick = program(&["/bin/sh", "-c", "echo ok"], &second_folder, &[]);
+            let child = process::start(&quick, &writer).unwrap();
+            drop(writer);
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            assert!(bytes == b"ok\n");
+            assert!(linux::wait(child).unwrap().end == End::Exited(0));
+        }
+    });
+    let long_child = first.join().unwrap();
+    second.join().unwrap();
+    assert!(linux::kill(long_child, 9) == 0);
+    assert!(linux::wait(long_child).unwrap().end == End::Killed(9));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}

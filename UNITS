@@ -1,3 +1,5 @@
 # KIND NAME [DEPENDENCY...], below the units that it needs. See docs/rules.md.
 lib linux
+lib process linux
 test t_linux linux
+test t_process linux process

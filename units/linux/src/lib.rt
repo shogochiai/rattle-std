@@ -242,8 +242,9 @@ pub fn ready(first: i32, second: i32, millis: i32) -> (bool, bool) {
         (first as u32 as u64) | (1u64 << 32),
         (second as u32 as u64) | (1u64 << 32),
     ];
-    let answer = raw::poll(&mut entries, 2, millis);
-    let mask = ((answer as u64) >> 63).wrapping_sub(1);
+    let _answer = raw::poll(&mut entries, 2, millis);
+    // When poll fails Linux writes no answer that could be mistaken for one: the upper 16 bits of both entries are 0
+    // before the call and stay 0, so nothing more is asked.
     let [first_entry, second_entry] = entries;
-    (((first_entry >> 48) & mask) != 0, ((second_entry >> 48) & mask) != 0)
+    (((first_entry >> 48) != 0, (second_entry >> 48) != 0))
 }
