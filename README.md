@@ -9,6 +9,8 @@ requirement in `spec/requirements.txt` has a test that a judge found to test it.
 unit `linux` declares of Linux's calls. The repository is kept by luci.rt, which measures all this before it accepts a
 change. `docs/reference.md` lists the requirements and `docs/rules.md` the rules.
 
+The unit `mldsa` gives signatures that hold against quantum computers, ML-DSA-87 of FIPS 204.
+
 ## Build with it
 
 A program that uses these units needs a compiler that knows imports named `linux.CALL`.

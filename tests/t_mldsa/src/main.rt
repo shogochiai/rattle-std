@@ -1,0 +1,273 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn main() {
+    nist_key_examples();
+    hundred_seeds();
+    signed_message_cases();
+    wrong_signatures_are_refused();
+    signature_form_rules();
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    let digits = b"0123456789abcdef";
+    let mut text = String::new();
+    for byte in bytes {
+        let high = (*byte >> 4) as usize;
+        let low = (*byte & 15) as usize;
+        text.push(digits.get(high).copied().unwrap_or(b'?') as char);
+        text.push(digits.get(low).copied().unwrap_or(b'?') as char);
+    }
+    text
+}
+
+fn hex_digit(byte: u8) -> u8 {
+    if byte >= b'0' && byte <= b'9' {
+        byte - b'0'
+    } else if byte >= b'a' && byte <= b'f' {
+        byte - b'a' + 10
+    } else {
+        0
+    }
+}
+
+fn bytes_of_hex(text: &str) -> Vec<u8> {
+    let raw = text.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut index = 0usize;
+    while index.saturating_add(1) < raw.len() {
+        let high = hex_digit(raw[index]);
+        let low = hex_digit(raw[index + 1]);
+        out.push(high.saturating_mul(16).saturating_add(low));
+        index = index.saturating_add(2);
+    }
+    out
+}
+
+fn seed_of_hex(text: &str) -> [u8; 32] {
+    let parsed = bytes_of_hex(text);
+    let mut seed = [0u8; 32];
+    for (slot, &byte) in seed.iter_mut().zip(parsed.iter()) {
+        *slot = byte;
+    }
+    seed
+}
+
+fn digest_of(bytes: &[u8]) -> String {
+    let parts: [&[u8]; 1] = [bytes];
+    let mut stream = shake::shake256(&parts);
+    hex_of(&stream.take(32))
+}
+
+fn digest128_of(bytes: &[u8]) -> String {
+    let parts: [&[u8]; 1] = [bytes];
+    let mut stream = shake::shake128(&parts);
+    hex_of(&stream.take(32))
+}
+
+fn seed_0_to_31() -> [u8; 32] {
+    let mut seed = [0u8; 32];
+    for (index, slot) in seed.iter_mut().enumerate() {
+        *slot = index as u8;
+    }
+    seed
+}
+
+fn nist_key_examples() {
+    let cases: [(&str, &str); 3] = [
+        (
+            "38359fbcd79582cffe609e137ee2efe8a8dbcbad18ba92bb433ab4f09b49299d",
+            "c98780dcd1314baa29b9b807754c47de5dca954064f28528b815fe27b79ac506",
+        ),
+        (
+            "29b4987c62218c19c77d695eb904affaa1bfef6a52f138604cdab1534e66dc10",
+            "403733b8a4d5923e737e3ec5a5bc019d015672bf421bdb6a830ce2f9d229b6d2",
+        ),
+        (
+            "9b54b9c91e0201251489e07d1442a42d0bf32189d0c0ca8a2d4871db25f531ff",
+            "5f99d936f0b17cddad87c4107d0642f26eabdde9732ce11ae78facd7532c2868",
+        ),
+    ];
+    for case in cases {
+        let seed = seed_of_hex(case.0);
+        let private = mldsa::Private::new(&seed);
+        assert!(digest_of(private.public().bytes()) == case.1);
+    }
+}
+
+fn hundred_seeds() {
+    let no_parts: [&[u8]; 0] = [];
+    let mut seed_stream = shake::shake128(&no_parts);
+    let stream_bytes = seed_stream.take(3200);
+    let mut combined: Vec<u8> = Vec::new();
+    let beginning = std::time::Instant::now();
+    for index in 0..100usize {
+        let mut seed = [0u8; 32];
+        let start = index.saturating_mul(32);
+        for (offset, slot) in seed.iter_mut().enumerate() {
+            *slot = stream_bytes.get(start.saturating_add(offset)).copied().unwrap_or(0);
+        }
+        let private = mldsa::Private::new(&seed);
+        let public_bytes = private.public().bytes().to_vec();
+        combined.extend_from_bytes(public_bytes.as_slice());
+        let random = [0u8; 32];
+        let signature = private.sign(&[], &[], &random).unwrap();
+        combined.extend_from_bytes(signature.as_slice());
+        let readable = mldsa::Public::read(public_bytes.as_slice()).unwrap();
+        assert!(readable.verify(&[], &[], &signature));
+    }
+    let elapsed = beginning.elapsed().as_millis();
+    assert!(elapsed < 10_000);
+    assert!(
+        digest128_of(combined.as_slice())
+            == "8c3ad714777622b8f21ce31bb35f71394f23bc0fcf3c78ace5d608990f3b061b"
+    );
+}
+
+fn signed_message_cases() {
+    let seed = seed_0_to_31();
+    let private = mldsa::Private::new(&seed);
+    assert!(
+        digest_of(private.public().bytes())
+            == "89886750b57c24db3fc012e61ede59753337374fa7124991549af243496d0637"
+    );
+    let zero_random = [0u8; 32];
+    let seven_random = [7u8; 32];
+    let mut upwards = [0u8; 32];
+    for (index, slot) in upwards.iter_mut().enumerate() {
+        *slot = 100u8.saturating_add(index as u8);
+    }
+    let cases: [(&[u8], &[u8], &[u8; 32], &str); 4] = [
+        (
+            b"",
+            b"86",
+            &zero_random,
+            "14a7119eee6d8f9346be884b07a36a29aa8f2a9836f8cff65d0392c7216d7c10",
+        ),
+        (
+            b"",
+            b"520",
+            &zero_random,
+            "bf387a73b572c7fac4a54b7a8b5ee84f84fd31821649e02e6aa9f7574ddfd79b",
+        ),
+        (
+            b"luci version",
+            b"one\ntwo\n",
+            &seven_random,
+            "6bf724efd886c78b9f7b61ebed3f4648bceff8abc9af987af116eac865e6a48b",
+        ),
+        (
+            &[0u8; 255],
+            b"",
+            &upwards,
+            "fac44be3d79759dede95b9ecc034fad5e50e6e4c7f506e285db909c0b39a3543",
+        ),
+    ];
+    for case in cases {
+        let context = case.0;
+        let message = case.1;
+        let random = case.2;
+        let signature = private.sign(context, message, random).unwrap();
+        assert!(digest_of(signature.as_slice()) == case.3);
+        assert!(private.public().verify(context, message, signature.as_slice()));
+    }
+}
+
+fn wrong_signatures_are_refused() {
+    let seed = seed_0_to_31();
+    let private = mldsa::Private::new(&seed);
+    let context: &[u8] = b"luci version";
+    let message: &[u8] = b"one\ntwo\n";
+    let random = [7u8; 32];
+    let signature = private.sign(context, message, &random).unwrap();
+    let public_bytes = private.public().bytes();
+    assert!(public_bytes.len() == 2592);
+    assert!(private.public().verify(context, message, signature.as_slice()));
+
+    assert!(!private.public().verify(b"another message", message, signature.as_slice()));
+    assert!(!private.public().verify(context, b"another message", signature.as_slice()));
+    assert!(!private.public().verify(b"luci", b" versionone\ntwo\n", signature.as_slice()));
+
+    let mut other_seed = seed;
+    other_seed[0] = other_seed[0].wrapping_add(1);
+    let other = mldsa::Private::new(&other_seed);
+    assert!(!other.public().verify(context, message, signature.as_slice()));
+
+    let short_signature = signature.get(..signature.len().saturating_sub(1)).unwrap_or(&[]);
+    assert!(!private.public().verify(context, message, short_signature));
+    let mut long_signature = signature.clone();
+    long_signature.push(0u8);
+    assert!(!private.public().verify(context, message, long_signature.as_slice()));
+
+    let long_context = [0u8; 256];
+    assert!(private.sign(&long_context, message, &random).is_none());
+    assert!(!private.public().verify(&long_context, message, signature.as_slice()));
+
+    let short_key = public_bytes.get(..2591).unwrap_or(&[]);
+    assert!(mldsa::Public::read(short_key).is_none());
+    let mut long_key = public_bytes.to_vec();
+    long_key.push(0u8);
+    assert!(mldsa::Public::read(long_key.as_slice()).is_none());
+    let readable = mldsa::Public::read(public_bytes).unwrap();
+    assert!(readable.bytes() == public_bytes);
+
+    let mut index = 0usize;
+    while index < signature.len() {
+        let mut changed = signature.clone();
+        changed[index] ^= 1u8;
+        assert!(!private.public().verify(context, message, changed.as_slice()));
+        index = index.saturating_add(97);
+    }
+}
+
+fn with_first_z(signature: &[u8], value: u32) -> Vec<u8> {
+    let mut changed = signature.to_vec();
+    changed[64] = (value & 255) as u8;
+    changed[65] = ((value >> 8) & 255) as u8;
+    changed[66] = (changed[66] & 0xf0) | (((value >> 16) & 15) as u8);
+    changed
+}
+
+fn signature_form_rules() {
+    let seed = seed_0_to_31();
+    let private = mldsa::Private::new(&seed);
+    let context: &[u8] = b"luci version";
+    let message: &[u8] = b"one\ntwo\n";
+    let random = [7u8; 32];
+    let signature = private.sign(context, message, &random).unwrap();
+    assert!(mldsa::Signature::read(signature.as_slice()).is_some());
+
+    let short_signature = signature.get(..4626).unwrap_or(&[]);
+    assert!(mldsa::Signature::read(short_signature).is_none());
+    let mut long_signature = signature.clone();
+    long_signature.push(0u8);
+    assert!(mldsa::Signature::read(long_signature.as_slice()).is_none());
+
+    assert!(mldsa::Signature::read(with_first_z(signature.as_slice(), 120).as_slice()).is_none());
+    assert!(mldsa::Signature::read(with_first_z(signature.as_slice(), 1048456).as_slice()).is_none());
+    assert!(mldsa::Signature::read(with_first_z(signature.as_slice(), 121).as_slice()).is_some());
+    assert!(mldsa::Signature::read(with_first_z(signature.as_slice(), 1048455).as_slice()).is_some());
+
+    let mut swapped = signature.clone();
+    let first_place = swapped[4544];
+    swapped[4544] = swapped[4545];
+    swapped[4545] = first_place;
+    assert!(mldsa::Signature::read(swapped.as_slice()).is_none());
+
+    let mut twice = signature.clone();
+    twice[4545] = twice[4544];
+    assert!(mldsa::Signature::read(twice.as_slice()).is_none());
+
+    let total = signature[4626] as usize;
+    let mut behind = signature.clone();
+    behind[4544 + total] = 1u8;
+    assert!(mldsa::Signature::read(behind.as_slice()).is_none());
+
+    let mut smaller = signature.clone();
+    smaller[4626] = signature[4625].saturating_sub(1);
+    assert!(mldsa::Signature::read(smaller.as_slice()).is_none());
+
+    let mut too_many = signature.clone();
+    too_many[4626] = 76u8;
+    assert!(mldsa::Signature::read(too_many.as_slice()).is_none());
+}
