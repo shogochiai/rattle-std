@@ -9,11 +9,22 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::Instant;
 
-/// A program to start: its words, the folder it works in, and its NAME=VALUE names.
+/// Which files a program and everything it starts may read and change. A path is a file or a folder,
+/// and a relative path is meant from the program's folder. It fences files only: the network stays open;
+/// sockets stay open, also those that are files; signals to other processes stay open; descriptors that
+/// the program is given stay open; and whether another file is there, with its size, mode, owner and
+/// times, stays visible. Mode, owner and times can even be changed, if the program's user may.
+pub struct Fence {
+    pub reads: Vec<String>,
+    pub changes: Vec<String>,
+}
+
+/// A program to start: its words, the folder it works in, its NAME=VALUE names, and its fence if any.
 pub struct Program {
     pub words: Vec<String>,
     pub folder: String,
     pub names: Vec<String>,
+    pub fence: Option<Fence>,
 }
 
 /// How long a program may run and how much of its output is kept.
@@ -49,6 +60,49 @@ pub fn next_wait(limit_millis: u64, elapsed_millis: u64) -> i32 {
     } else {
         50
     }
+}
+
+/// The Landlock rights a listed path gives, among `asked`, for a folder or a file. A path of `changes`
+/// may do all that was asked except make devices; a path of `reads` may run, read and list; a file
+/// takes only the rights that files have.
+pub fn path_rights(in_changes: bool, is_file: bool, asked: u32) -> u32 {
+    let allowed = if in_changes {
+        asked & !0x40 & !0x800
+    } else {
+        0xd
+    };
+    if is_file {
+        allowed & 0xc007
+    } else {
+        allowed
+    }
+}
+
+/// Asks Landlock for a ruleset with the rights the kernel knows: first 0xffff, then 0x7fff after 22
+/// (EINVAL). It gives the ruleset's descriptor and the rights asked for, or why there can be no fence.
+pub fn create_ruleset<F: Fn(&[u8; 8]) -> isize>(create: F) -> Result<(i32, u32), String> {
+    let wide = 0xffffu64.to_le_bytes();
+    let first = create(&wide);
+    if first >= 0 {
+        return Ok((first as i32, 0xffff));
+    }
+    let error = failure_of(first);
+    if error == 22 {
+        let narrow = 0x7fffu64.to_le_bytes();
+        let second = create(&narrow);
+        if second >= 0 {
+            return Ok((second as i32, 0x7fff));
+        }
+        let again = failure_of(second);
+        if again == 22 {
+            return Err("landlock: kernel before 6.2".to_string());
+        }
+        return Err(format!("landlock_create_ruleset: {again}"));
+    }
+    if error == 38 {
+        return Err("landlock: no Landlock (ENOSYS 38)".to_string());
+    }
+    Err(format!("landlock_create_ruleset: {error}"))
 }
 
 /// How many bytes of an incoming chunk are kept, from the start, under a cap.
@@ -377,6 +431,8 @@ pub fn step_name(step: usize) -> &'static str {
         "dup2",
         "dup2",
         "close_range_cloexec",
+        "prctl_set_no_new_privs",
+        "landlock_restrict_self",
         "execute",
         "unknown",
     ];
@@ -421,15 +477,25 @@ pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
         Ok(file) => file,
         Err(error) => return Err(format!("open /dev/null: {error}")),
     };
+    let ruleset = match prepared_fence(program, &path) {
+        Ok(ruleset) => ruleset,
+        Err(error) => return Err(error),
+    };
     let parent = std::process::id() as i32;
     let report_fd = report_writer.as_raw_fd() as u32;
     let null_fd = null_file.as_raw_fd() as u32;
     let output_fd = output.as_raw_fd() as u32;
     let folder_fd = folder_file.as_raw_fd() as u32;
     let _ = linux::signal_as_usual(17);
-    let child = match linux::start(|| {
-        run_child(&words, &names, report_fd, null_fd, output_fd, folder_fd, parent)
-    }) {
+    let child_result = linux::start(|| {
+        run_child(&words, &names, report_fd, null_fd, output_fd, folder_fd, parent, ruleset)
+    });
+    if let Some(ruleset) = ruleset {
+        unsafe {
+            std::os::linux::close(ruleset);
+        }
+    }
+    let child = match child_result {
         Ok(child) => child,
         Err(error) => return Err(format!("fork: {error}")),
     };
@@ -442,6 +508,90 @@ pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
             Err(error)
         }
         None => Ok(child),
+    }
+}
+
+fn at_folder(folder: &str, path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        under(folder, path)
+    }
+}
+
+fn rule_bytes(rights: u32, descriptor: u32) -> [u8; 12] {
+    let [r0, r1, r2, r3, r4, r5, r6, r7] = (rights as u64).to_le_bytes();
+    let [d0, d1, d2, d3] = descriptor.to_le_bytes();
+    [r0, r1, r2, r3, r4, r5, r6, r7, d0, d1, d2, d3]
+}
+
+fn is_below(own: &std::path::PathBuf, folder: &str, listed: &str) -> bool {
+    let base = at_folder(folder, listed);
+    own.as_path().starts_with(base.as_str())
+}
+
+fn inside_fence(own: &str, folder: &str, fence: &Fence) -> bool {
+    let own_path = std::path::PathBuf::from(own);
+    fence.reads.iter().any(|listed| is_below(&own_path, folder, listed))
+        || fence.changes.iter().any(|listed| is_below(&own_path, folder, listed))
+}
+
+fn add_paths(ruleset: u32, asked: u32, folder: &str, paths: &[String], changes: bool) -> Result<(), String> {
+    for path in paths {
+        let location = at_folder(folder, path);
+        let file = match OpenOptions::new().read(true).custom_flags(0x200000).open(location.as_str()) {
+            Ok(file) => file,
+            Err(error) => return Err(format!("fence path {path}: {error}")),
+        };
+        let is_file = match file.metadata() {
+            Ok(metadata) => !metadata.is_dir(),
+            Err(error) => return Err(format!("fence path {path}: {error}")),
+        };
+        let rights = path_rights(changes, is_file, asked);
+        let descriptor = file.as_raw_fd() as u32;
+        let rule = rule_bytes(rights, descriptor);
+        let answer = std::os::linux::landlock_add_rule_path_beneath(ruleset, 1, Some(&rule), 0);
+        if answer < 0 {
+            return Err(format!("fence path {path}: landlock_add_rule_path_beneath {}", failure_of(answer)));
+        }
+        drop(file);
+    }
+    Ok(())
+}
+
+fn prepare_fence(fence: &Fence, folder: &str) -> Result<u32, String> {
+    let (ruleset, asked) = match create_ruleset(|bytes: &[u8; 8]| {
+        std::os::linux::landlock_create_ruleset(Some(bytes.as_slice()), 8, 0)
+    }) {
+        Ok(pair) => pair,
+        Err(error) => return Err(error),
+    };
+    if let Err(error) = add_paths(ruleset as u32, asked, folder, &fence.reads, false) {
+        unsafe {
+            std::os::linux::close(ruleset as u32);
+        }
+        return Err(error);
+    }
+    if let Err(error) = add_paths(ruleset as u32, asked, folder, &fence.changes, true) {
+        unsafe {
+            std::os::linux::close(ruleset as u32);
+        }
+        return Err(error);
+    }
+    Ok(ruleset as u32)
+}
+
+fn prepared_fence(program: &Program, path: &str) -> Result<Option<u32>, String> {
+    let Some(fence) = &program.fence else {
+        return Ok(None);
+    };
+    let own = at_folder(&program.folder, path);
+    if !inside_fence(&own, &program.folder, fence) {
+        return Err(format!("fence: program {path} is not under a listed path: 13 (EACCES)"));
+    }
+    match prepare_fence(fence, &program.folder) {
+        Ok(ruleset) => Ok(Some(ruleset)),
+        Err(error) => Err(error),
     }
 }
 
@@ -464,7 +614,15 @@ fn run_child(
     output: u32,
     folder: u32,
     parent: i32,
+    ruleset: Option<u32>,
 ) -> ! {
+    let (fence_first, fence_second) = match ruleset {
+        Some(fd) => (
+            failure_of(std::os::linux::prctl_set_no_new_privs(38, 1, 0, 0, 0)),
+            failure_of(std::os::linux::landlock_restrict_self(fd, 0)),
+        ),
+        None => (0, 0),
+    };
     let answers = [
         failure_of(std::os::linux::setsid()),
         linux::die_with_parent(9),
@@ -476,9 +634,11 @@ fn run_child(
         failure_of(unsafe { std::os::linux::dup2(output, 1) }),
         failure_of(unsafe { std::os::linux::dup2(output, 2) }),
         failure_of(std::os::linux::close_range_cloexec(3, 0xffff_ffff, 4)),
+        fence_first,
+        fence_second,
     ];
     let (step, error) = first_failure(&answers).unwrap_or_else(|| {
-        (10usize, linux::execute(words, names))
+        (12usize, linux::execute(words, names))
     });
     let bytes = [step as u8, error as u8];
     std::os::linux::write(report, &bytes);

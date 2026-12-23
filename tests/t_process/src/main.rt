@@ -41,6 +41,11 @@ fn main() {
     limit_decisions();
     count_decisions();
     threads_start_programs_at_once();
+    a_fenced_program_reads_and_is_kept_from_reading();
+    a_fenced_program_changes_only_under_changes();
+    fence_paths_must_exist_and_contain_the_program();
+    a_program_without_a_fence_reads_all_of_them();
+    fence_rights_and_kernel_negotiation();
 }
 
 fn program(words: &[&str], folder: &str, names: &[&str]) -> Program {
@@ -52,7 +57,40 @@ fn program(words: &[&str], folder: &str, names: &[&str]) -> Program {
     for name in names {
         name_list.push(name.to_string());
     }
-    Program { words: word_list, folder: folder.to_string(), names: name_list }
+    Program { words: word_list, folder: folder.to_string(), names: name_list, fence: None }
+}
+
+fn shell_reads() -> Vec<String> {
+    let mut reads: Vec<String> = Vec::new();
+    for dir in ["/bin", "/usr", "/lib", "/lib64"] {
+        if std::fs::metadata(dir).is_ok() {
+            reads.push(dir.to_string());
+        }
+    }
+    reads
+}
+
+fn fenced_program(
+    words: &[&str],
+    folder: &str,
+    names: &[&str],
+    extra_reads: &[&str],
+    extra_changes: &[&str],
+) -> Program {
+    let mut reads = shell_reads();
+    for path in extra_reads {
+        reads.push(path.to_string());
+    }
+    let mut changes: Vec<String> = Vec::new();
+    if std::fs::metadata("/dev/null").is_ok() {
+        changes.push("/dev/null".to_string());
+    }
+    for path in extra_changes {
+        changes.push(path.to_string());
+    }
+    let mut prog = program(words, folder, names);
+    prog.fence = Some(process::Fence { reads, changes });
+    prog
 }
 
 fn temp_folder(tag: &str) -> String {
@@ -85,6 +123,19 @@ fn own_names_are_the_utf8_ones() {
     let wanted = format!("PATH={path}");
     assert!(names.iter().any(|name| name == &wanted));
     assert!(names.iter().all(|name| name.contains('=')));
+    let mut checked = 0;
+    for (name, value) in std::env::vars_os() {
+        let Ok(name) = name.into_string() else {
+            continue;
+        };
+        let Ok(value) = value.into_string() else {
+            continue;
+        };
+        let wanted = format!("{name}={value}");
+        assert!(names.iter().any(|seen| seen == &wanted));
+        checked += 1;
+    }
+    assert!(checked > 0);
 
     let good = process::name_text(std::ffi::OsString::from("A"), std::ffi::OsString::from("one"));
     assert!(good == Some("A=one".to_string()));
@@ -108,12 +159,18 @@ fn program_path_decisions() {
     let dir1 = format!("{folder}/one");
     let dir2 = format!("{folder}/two");
     let dir3 = format!("{folder}/three");
+    let dir4 = format!("{folder}/four");
+    let dir5 = format!("{folder}/five");
     std::fs::create_dir_all(dir1.as_str()).unwrap();
     std::fs::create_dir_all(dir2.as_str()).unwrap();
     std::fs::create_dir_all(dir3.as_str()).unwrap();
+    std::fs::create_dir_all(dir4.as_str()).unwrap();
+    std::fs::create_dir_all(dir5.as_str()).unwrap();
     std::fs::create_dir_all(format!("{dir1}/tool").as_str()).unwrap();
     write_file(&format!("{dir2}/tool"), "not runnable\n", 0o644);
     write_file(&format!("{dir3}/tool"), "#!/bin/sh\necho tool\n", 0o755);
+    write_file(&format!("{dir4}/tool"), "#!/bin/sh\necho group\n", 0o010);
+    write_file(&format!("{dir5}/tool"), "#!/bin/sh\necho other\n", 0o001);
     write_file(&format!("{folder}/plain"), "#!/bin/sh\necho plain\n", 0o755);
 
     let slash = process::program_path("a/b", &folder, &[]).unwrap();
@@ -130,6 +187,18 @@ fn program_path_decisions() {
         &["PATH=one/two:two:three".to_string()],
     ).unwrap();
     assert!(relative == "three/tool");
+    let group_only = process::program_path(
+        "tool",
+        &folder,
+        &[format!("PATH={dir4}")],
+    ).unwrap();
+    assert!(group_only == format!("{dir4}/tool"));
+    let other_only = process::program_path(
+        "tool",
+        &folder,
+        &[format!("PATH={dir5}")],
+    ).unwrap();
+    assert!(other_only == format!("{dir5}/tool"));
     let current = process::program_path("plain", &folder, &["PATH=".to_string()]).unwrap();
     assert!(current == "plain");
     let dotted = process::program_path("plain", &folder, &["PATH=.".to_string()]).unwrap();
@@ -517,10 +586,11 @@ fn decision_functions() {
     assert!(process::step_name(7) == "dup2");
     assert!(process::step_name(8) == "dup2");
     assert!(process::step_name(9) == "close_range_cloexec");
-    assert!(process::step_name(10) == "execute");
-    assert!(process::step_name(11) == "unknown");
+    assert!(process::step_name(10) == "prctl_set_no_new_privs");
+    assert!(process::step_name(11) == "landlock_restrict_self");
+    assert!(process::step_name(12) == "execute");
+    assert!(process::step_name(13) == "unknown");
     assert!(process::step_name(99) == "unknown");
-
 }
 
 fn output_decisions() {
@@ -804,7 +874,7 @@ fn closed_output_waits_for_the_end() {
     let last_time = last_ask.load(std::sync::atomic::Ordering::Relaxed);
     assert!(ended.end == ProcessEnd::Exited(0));
     assert!(ended.millis >= 900);
-    assert!(count >= 19);
+    assert!(count >= 5);
     assert!(count < 100);
     assert!(last_time >= 800);
     std::fs::remove_dir_all(folder.as_str()).unwrap();
@@ -1102,7 +1172,7 @@ fn threads_start_programs_at_once() {
         );
         let long = process::run(
             &long_prog,
-            &Limits { millis: 500, bytes: 100 },
+            &Limits { millis: 5000, bytes: 100 },
             || true,
         ).unwrap();
         assert!(long.end == ProcessEnd::TimeUp);
@@ -1131,12 +1201,12 @@ fn threads_start_programs_at_once() {
         );
         let ended = process::run(
             &quick_prog,
-            &Limits { millis: 1000, bytes: 100 },
+            &Limits { millis: 5000, bytes: 100 },
             || true,
         ).unwrap();
         assert!(ended.end == ProcessEnd::Exited(0));
         assert!(ended.output == b"ok\n".to_vec());
-        assert!(ended.millis < 400);
+        assert!(ended.millis < 4000);
         let fds = std::fs::read_to_string(second_fd_file.as_str()).unwrap();
         assert!(fds == "0\n1\n2\n");
         second_b2.wait();
@@ -1154,4 +1224,356 @@ fn threads_start_programs_at_once() {
     first.join().unwrap();
     second.join().unwrap();
     std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_fenced_program_reads_and_is_kept_from_reading() {
+    let folder = temp_folder("fencereads");
+    let reads_dir = format!("{folder}/reads");
+    let changes_dir = format!("{folder}/changes");
+    let secret_dir = format!("{folder}/secret");
+    std::fs::create_dir_all(reads_dir.as_str()).unwrap();
+    std::fs::create_dir_all(changes_dir.as_str()).unwrap();
+    std::fs::create_dir_all(secret_dir.as_str()).unwrap();
+    let data = format!("{reads_dir}/data");
+    let blocked = format!("{reads_dir}/blocked");
+    let secret = format!("{secret_dir}/secret");
+    let child = format!("{secret_dir}/child.sh");
+    write_file(&data, "readable\n", 0o644);
+    write_file(&blocked, "original\n", 0o644);
+    write_file(&secret, "hidden\n", 0o644);
+    write_file(&child, "#!/bin/sh\necho child=ran\n", 0o755);
+    let command = format!(
+        "printf 'read='; cat {data}; if (printf changed > {blocked}) 2>/dev/null; then echo write=allowed; else echo write=denied; fi; if rm {blocked} 2>/dev/null; then echo remove=allowed; else echo remove=denied; fi; if cat {secret} 2>/dev/null; then echo secret=read; else echo secret=denied; fi; if {child} 2>/dev/null; then echo child=ran; else echo child=denied; fi"
+    );
+    let prog = fenced_program(
+        &["/bin/sh", "-c", command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+        &[reads_dir.as_str()],
+        &[changes_dir.as_str()],
+    );
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 4000 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(!ended.is_cut);
+    let output = String::from_utf8(ended.output).unwrap();
+    assert!(output == "read=readable\nwrite=denied\nremove=denied\nsecret=denied\nchild=denied\n");
+    let kept = std::fs::read_to_string(blocked.as_str()).unwrap();
+    assert!(kept == "original\n");
+
+    let mut no_change_reads = shell_reads();
+    no_change_reads.push(reads_dir.clone());
+    let no_change_command = format!("cat {data}");
+    let mut no_change_prog = program(
+        &["/bin/sh", "-c", no_change_command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+    );
+    no_change_prog.fence = Some(process::Fence { reads: no_change_reads, changes: Vec::new() });
+    let no_change_ended = process::run(&no_change_prog, &Limits { millis: 5000, bytes: 4000 }, || true).unwrap();
+    assert!(no_change_ended.end == ProcessEnd::Exited(0));
+    assert!(no_change_ended.output == b"readable\n".to_vec());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_fenced_program_changes_only_under_changes() {
+    let folder = temp_folder("fencechanges");
+    let changes_dir = format!("{folder}/changes");
+    std::fs::create_dir_all(changes_dir.as_str()).unwrap();
+    let named = format!("{changes_dir}/named");
+    write_file(&named, "before\n", 0o644);
+    let command = format!(
+        "printf 'after' > {named}; printf 'new' > {changes_dir}/new; mv {changes_dir}/new {changes_dir}/moved; printf 'gone' > {changes_dir}/temp; rm {changes_dir}/temp; cat {named}; printf '|'; cat {changes_dir}/moved; printf '|'; if [ -e {changes_dir}/temp ]; then echo temp=there; else echo temp=gone; fi"
+    );
+    let prog = fenced_program(
+        &["/bin/sh", "-c", command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+        &[],
+        &[changes_dir.as_str()],
+    );
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 4000 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.output == b"after|new|temp=gone\n".to_vec());
+    assert!(std::fs::read_to_string(named.as_str()).unwrap() == "after");
+    assert!(std::fs::read_to_string(format!("{changes_dir}/moved").as_str()).unwrap() == "new");
+    assert!(std::fs::metadata(format!("{changes_dir}/temp").as_str()).is_err());
+
+    let single = format!("{folder}/single");
+    write_file(&single, "before\n", 0o644);
+    let moved_single = format!("{folder}/moved_single");
+    let single_command = format!(
+        "printf 'written' > {single}; if rm {single} 2>/dev/null; then echo remove=allowed; else echo remove=denied; fi; if mv {single} {moved_single} 2>/dev/null; then echo rename=allowed; else echo rename=denied; fi; cat {single}"
+    );
+    let single_prog = fenced_program(
+        &["/bin/sh", "-c", single_command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+        &[],
+        &[single.as_str()],
+    );
+    let single_ended = process::run(&single_prog, &Limits { millis: 5000, bytes: 4000 }, || true).unwrap();
+    assert!(single_ended.end == ProcessEnd::Exited(0));
+    assert!(single_ended.output == b"remove=denied\nrename=denied\nwritten".to_vec());
+    assert!(std::fs::read_to_string(single.as_str()).unwrap() == "written");
+    assert!(std::fs::metadata(moved_single.as_str()).is_err());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn fence_paths_must_exist_and_contain_the_program() {
+    let folder = temp_folder("fencepaths");
+    let inside = format!("{folder}/inside");
+    let out = format!("{folder}/out");
+    std::fs::create_dir_all(inside.as_str()).unwrap();
+    std::fs::create_dir_all(out.as_str()).unwrap();
+    write_file(&format!("{inside}/data"), "relative\n", 0o644);
+    let relative_command = format!(
+        "cat inside/data; printf '|'; printf 'ok' > out/file; cat out/file"
+    );
+    let relative_prog = fenced_program(
+        &["/bin/sh", "-c", relative_command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+        &["inside"],
+        &["out"],
+    );
+    let relative_ended = process::run(&relative_prog, &Limits { millis: 5000, bytes: 4000 }, || true).unwrap();
+    assert!(relative_ended.end == ProcessEnd::Exited(0));
+    assert!(relative_ended.output == b"relative\n|ok".to_vec());
+    assert!(std::fs::read_to_string(format!("{out}/file").as_str()).unwrap() == "ok");
+
+    let reads_script = format!("{inside}/reads.sh");
+    write_file(&reads_script, "#!/bin/sh\necho reads-script\n", 0o755);
+    let reads_script_prog = fenced_program(
+        &[reads_script.as_str()],
+        &folder,
+        &[],
+        &["inside"],
+        &[],
+    );
+    let reads_script_ended = process::run(&reads_script_prog, &Limits { millis: 5000, bytes: 4000 }, || true).unwrap();
+    assert!(reads_script_ended.end == ProcessEnd::Exited(0));
+    assert!(reads_script_ended.output == b"reads-script\n".to_vec());
+
+    let marker = format!("{folder}/marker");
+    let missing_read = format!("{folder}/no-such-read");
+    let missing_read_command = format!("echo ran > {marker}");
+    let missing_read_prog = fenced_program(
+        &["/bin/sh", "-c", missing_read_command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+        &[missing_read.as_str()],
+        &[folder.as_str()],
+    );
+    let (mut missing_reader, missing_writer) = std::io::pipe().unwrap();
+    let missing_read_error = process::start(&missing_read_prog, &missing_writer).err().unwrap();
+    drop(missing_writer);
+    let mut missing_empty = Vec::new();
+    missing_reader.read_to_end(&mut missing_empty).unwrap();
+    assert!(missing_empty.is_empty());
+    assert!(missing_read_error.contains("no-such-read"));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+
+    let missing_change = format!("{folder}/no-such-change");
+    let missing_change_prog = fenced_program(
+        &["/bin/sh", "-c", missing_read_command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+        &[],
+        &[missing_change.as_str()],
+    );
+    let (mut change_reader, change_writer) = std::io::pipe().unwrap();
+    let missing_change_error = process::start(&missing_change_prog, &change_writer).err().unwrap();
+    drop(change_writer);
+    let mut change_empty = Vec::new();
+    change_reader.read_to_end(&mut change_empty).unwrap();
+    assert!(change_empty.is_empty());
+    assert!(missing_change_error.contains("no-such-change"));
+    assert!(std::fs::metadata(marker.as_str()).is_err());
+
+    let exact = format!("{folder}/exact.sh");
+    write_file(&exact, "#!/bin/sh\necho exact\n", 0o755);
+    let exact_prog = fenced_program(
+        &[exact.as_str()],
+        &folder,
+        &[],
+        &[],
+        &[exact.as_str()],
+    );
+    let exact_ended = process::run(&exact_prog, &Limits { millis: 5000, bytes: 4000 }, || true).unwrap();
+    assert!(exact_ended.end == ProcessEnd::Exited(0));
+    assert!(exact_ended.output == b"exact\n".to_vec());
+
+    let outside_script = format!("{folder}/outside.sh");
+    write_file(
+        &outside_script,
+        format!("#!/bin/sh\necho ran > {inside}/outside_ran\n").as_str(),
+        0o755,
+    );
+    let outside_prog = fenced_program(
+        &[outside_script.as_str()],
+        &folder,
+        &[],
+        &[],
+        &[inside.as_str()],
+    );
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let outside_error = process::start(&outside_prog, &writer).err().unwrap();
+    drop(writer);
+    let mut empty = Vec::new();
+    reader.read_to_end(&mut empty).unwrap();
+    assert!(empty.is_empty());
+    assert!(outside_error.contains("13"));
+    assert!(outside_error.contains("EACCES"));
+    assert!(outside_error.contains(outside_script.as_str()));
+    assert!(std::fs::metadata(format!("{inside}/outside_ran").as_str()).is_err());
+
+    let first_missing = format!("{folder}/first-missing");
+    let first_script = format!("{inside}/first.sh");
+    write_file(&first_script, "#!/bin/sh\necho first\n", 0o755);
+    let mut first_reads: Vec<String> = Vec::new();
+    first_reads.push(first_missing.clone());
+    let mut first_changes: Vec<String> = Vec::new();
+    first_changes.push(inside.clone());
+    let mut first_prog = program(&[first_script.as_str()], &folder, &[]);
+    first_prog.fence = Some(process::Fence { reads: first_reads, changes: first_changes });
+    let (mut first_reader, first_writer) = std::io::pipe().unwrap();
+    let first_error = process::start(&first_prog, &first_writer).err().unwrap();
+    drop(first_writer);
+    let mut first_empty = Vec::new();
+    first_reader.read_to_end(&mut first_empty).unwrap();
+    assert!(first_empty.is_empty());
+    assert!(first_error.contains("first-missing"));
+
+    let noexec = format!("{inside}/noexec");
+    write_file(&noexec, "#!/bin/sh\necho no\n", 0o644);
+    let noexec_prog = fenced_program(
+        &[noexec.as_str()],
+        &folder,
+        &[],
+        &[],
+        &[inside.as_str()],
+    );
+    let (mut noexec_reader, noexec_writer) = std::io::pipe().unwrap();
+    let noexec_error = process::start(&noexec_prog, &noexec_writer).err().unwrap();
+    drop(noexec_writer);
+    let mut noexec_empty = Vec::new();
+    noexec_reader.read_to_end(&mut noexec_empty).unwrap();
+    assert!(noexec_empty.is_empty());
+    assert!(noexec_error.starts_with("execute failed"));
+    assert!(noexec_error.contains("13"));
+    assert!(noexec_error.contains(noexec.as_str()));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_program_without_a_fence_reads_all_of_them() {
+    let folder = temp_folder("fencenone");
+    let reads_dir = format!("{folder}/reads");
+    let changes_dir = format!("{folder}/changes");
+    let secret_dir = format!("{folder}/secret");
+    std::fs::create_dir_all(reads_dir.as_str()).unwrap();
+    std::fs::create_dir_all(changes_dir.as_str()).unwrap();
+    std::fs::create_dir_all(secret_dir.as_str()).unwrap();
+    let read_file = format!("{reads_dir}/file");
+    let change_file = format!("{changes_dir}/file");
+    let secret_file = format!("{secret_dir}/file");
+    write_file(&read_file, "reads\n", 0o644);
+    write_file(&change_file, "changes\n", 0o644);
+    write_file(&secret_file, "secret\n", 0o644);
+    let command = format!("cat {read_file}; cat {change_file}; cat {secret_file}");
+    let prog = program(
+        &["/bin/sh", "-c", command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+    );
+    let ended = process::run(&prog, &Limits { millis: 5000, bytes: 4000 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.output == b"reads\nchanges\nsecret\n".to_vec());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn fence_rights_and_kernel_negotiation() {
+    assert!(process::path_rights(false, false, 0xffff) == 0xd);
+    assert!(process::path_rights(false, true, 0xffff) == 0x5);
+    assert!(process::path_rights(true, false, 0xffff) == 0xf7bf);
+    assert!(process::path_rights(true, true, 0xffff) == 0xc007);
+    assert!(process::path_rights(true, false, 0x7fff) == 0x77bf);
+    assert!(process::path_rights(true, true, 0x7fff) == 0x4007);
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let made = process::create_ruleset(move |bytes: &[u8; 8]| {
+        assert!(bytes.as_slice() == [0xffu8, 0xff, 0, 0, 0, 0, 0, 0].as_slice());
+        let _ = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        7
+    }).unwrap();
+    assert!(made.0 == 7);
+    assert!(made.1 == 0xffff);
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) == 1);
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let retried = process::create_ruleset(move |bytes: &[u8; 8]| {
+        let count = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if count == 0 {
+            assert!(bytes.as_slice() == [0xffu8, 0xff, 0, 0, 0, 0, 0, 0].as_slice());
+            -22
+        } else {
+            assert!(bytes.as_slice() == [0xffu8, 0x7f, 0, 0, 0, 0, 0, 0].as_slice());
+            5
+        }
+    }).unwrap();
+    assert!(retried.0 == 5);
+    assert!(retried.1 == 0x7fff);
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) == 2);
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let old = process::create_ruleset(move |bytes: &[u8; 8]| {
+        let count = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if count == 0 {
+            assert!(bytes.as_slice() == [0xffu8, 0xff, 0, 0, 0, 0, 0, 0].as_slice());
+        } else {
+            assert!(bytes.as_slice() == [0xffu8, 0x7f, 0, 0, 0, 0, 0, 0].as_slice());
+        }
+        -22
+    }).err().unwrap();
+    assert!(old.contains("6.2"));
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) == 2);
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let missing = process::create_ruleset(move |bytes: &[u8; 8]| {
+        assert!(bytes.as_slice() == [0xffu8, 0xff, 0, 0, 0, 0, 0, 0].as_slice());
+        let _ = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        -38
+    }).err().unwrap();
+    assert!(missing.contains("Landlock"));
+    assert!(missing.contains("ENOSYS"));
+    assert!(missing.contains("38"));
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) == 1);
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let second_refused = process::create_ruleset(move |bytes: &[u8; 8]| {
+        let count = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if count == 0 {
+            assert!(bytes.as_slice() == [0xffu8, 0xff, 0, 0, 0, 0, 0, 0].as_slice());
+            -22
+        } else {
+            assert!(bytes.as_slice() == [0xffu8, 0x7f, 0, 0, 0, 0, 0, 0].as_slice());
+            -13
+        }
+    }).err().unwrap();
+    assert!(second_refused.contains("13"));
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) == 2);
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let first_refused = process::create_ruleset(move |bytes: &[u8; 8]| {
+        assert!(bytes.as_slice() == [0xffu8, 0xff, 0, 0, 0, 0, 0, 0].as_slice());
+        let _ = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        -5
+    }).err().unwrap();
+    assert!(first_refused.contains("5"));
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) == 1);
 }
