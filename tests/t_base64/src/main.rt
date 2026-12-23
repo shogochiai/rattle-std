@@ -1,0 +1,130 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn main() {
+    the_examples_of_the_rfc();
+    all_short_lists_come_back();
+    other_texts_are_refused();
+}
+
+fn the_examples_of_the_rfc() {
+    let cases: [(&[u8], &str, &str); 7] = [
+        (b"", "", ""),
+        (b"f", "Zg==", "Zg"),
+        (b"fo", "Zm8=", "Zm8"),
+        (b"foo", "Zm9v", "Zm9v"),
+        (b"foob", "Zm9vYg==", "Zm9vYg"),
+        (b"fooba", "Zm9vYmE=", "Zm9vYmE"),
+        (b"foobar", "Zm9vYmFy", "Zm9vYmFy"),
+    ];
+    for case in cases {
+        let bytes = case.0;
+        let padded = case.1;
+        let bare = case.2;
+        assert!(base64::encode(bytes) == padded);
+        assert!(base64::decode(padded) == Some(bytes.to_vec()));
+        assert!(base64::encode_url(bytes) == bare);
+        assert!(base64::decode_url(bare) == Some(bytes.to_vec()));
+    }
+    let standard = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let url = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    for index in 0..64u32 {
+        let bytes = [(index << 2) as u8, 0u8, 0u8];
+        let mut wanted = String::new();
+        wanted.push(standard.get(index as usize).copied().unwrap_or(b'?') as char);
+        wanted.push('A');
+        wanted.push('A');
+        wanted.push('A');
+        assert!(base64::encode(&bytes) == wanted);
+        let mut wanted_url = String::new();
+        wanted_url.push(url.get(index as usize).copied().unwrap_or(b'?') as char);
+        wanted_url.push('A');
+        wanted_url.push('A');
+        wanted_url.push('A');
+        assert!(base64::encode_url(&bytes) == wanted_url);
+    }
+    let bytes = [251u8, 239, 255];
+    assert!(base64::encode(&bytes) == "++//");
+    assert!(base64::encode_url(&bytes) == "--__");
+    assert!(base64::decode("++//") == Some(bytes.as_slice().to_vec()));
+    assert!(base64::decode_url("--__") == Some(bytes.as_slice().to_vec()));
+}
+
+fn all_short_lists_come_back() {
+    for value in 0..256u32 {
+        let bytes = [value as u8];
+        let padded = base64::encode(&bytes);
+        assert!(padded.len() == 4);
+        assert!(base64::decode(padded.as_str()) == Some(bytes.as_slice().to_vec()));
+        let bare = base64::encode_url(&bytes);
+        assert!(bare.len() == 2);
+        assert!(base64::decode_url(bare.as_str()) == Some(bytes.as_slice().to_vec()));
+    }
+    for first in 0..256u32 {
+        for second in 0..256u32 {
+            let bytes = [first as u8, second as u8];
+            let padded = base64::encode(&bytes);
+            assert!(padded.len() == 4);
+            assert!(base64::decode(padded.as_str()) == Some(bytes.as_slice().to_vec()));
+            let bare = base64::encode_url(&bytes);
+            assert!(bare.len() == 3);
+            assert!(base64::decode_url(bare.as_str()) == Some(bytes.as_slice().to_vec()));
+        }
+    }
+    for first in 0..256u32 {
+        for second in 0..256u32 {
+            let third = first ^ second;
+            let bytes = [first as u8, second as u8, third as u8];
+            let padded = base64::encode(&bytes);
+            assert!(padded.len() == 4);
+            assert!(base64::decode(padded.as_str()) == Some(bytes.as_slice().to_vec()));
+            let bare = base64::encode_url(&bytes);
+            assert!(bare.len() == 4);
+            assert!(base64::decode_url(bare.as_str()) == Some(bytes.as_slice().to_vec()));
+        }
+    }
+}
+
+fn other_texts_are_refused() {
+    assert!(base64::decode("Zg=").is_none());
+    assert!(base64::decode("Zg").is_none());
+    assert!(base64::decode("Z===").is_none());
+    assert!(base64::decode("Zg==Zg==").is_none());
+    assert!(base64::decode("=Zg=").is_none());
+    assert!(base64::decode("Zh==").is_none());
+    assert!(base64::decode("Zm9=").is_none());
+    assert!(base64::decode("Zm9v\n").is_none());
+    assert!(base64::decode("Zm 9v").is_none());
+    assert!(base64::decode("Zm-v").is_none());
+    assert!(base64::decode("Zm_v").is_none());
+    assert!(base64::decode("Zmé9").is_none());
+    assert!(base64::decode("Zg=a").is_none());
+    assert!(base64::decode("Zm 9").is_none());
+    assert!(base64::decode("Zm9\n").is_none());
+    assert!(base64::decode("Zmé").is_none());
+    assert!(base64::decode("=m9v").is_none());
+    assert!(base64::decode("Z!9v").is_none());
+    assert!(base64::decode("Zm9!").is_none());
+    assert!(base64::decode("Zm9vZm-v").is_none());
+    assert!(base64::decode("Z+==").is_none());
+    assert!(base64::decode("-g==").is_none());
+    assert!(base64::decode("Z+9=").is_none());
+    assert!(base64::decode("Zm+=").is_none());
+    assert!(base64::decode_url("Z").is_none());
+    assert!(base64::decode_url("Zm9vY").is_none());
+    assert!(base64::decode_url("Zg==").is_none());
+    assert!(base64::decode_url("Zg=").is_none());
+    assert!(base64::decode_url("=Zg").is_none());
+    assert!(base64::decode_url("Zh").is_none());
+    assert!(base64::decode_url("Zm9").is_none());
+    assert!(base64::decode_url("Zm+v").is_none());
+    assert!(base64::decode_url("Zm/v").is_none());
+    assert!(base64::decode_url("Zm9v\n").is_none());
+    assert!(base64::decode_url("Zm 9").is_none());
+    assert!(base64::decode_url("Zm9\n").is_none());
+    assert!(base64::decode_url("Zmé").is_none());
+    assert!(base64::decode_url("Z+").is_none());
+    assert!(base64::decode_url("+g").is_none());
+    assert!(base64::decode_url("Z+9").is_none());
+    assert!(base64::decode_url("Zm+").is_none());
+}
