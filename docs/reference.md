@@ -95,9 +95,17 @@ Tests: t_process::the_surroundings_of_the_program, t_process::a_program_ends_whe
 
 A program that was not started
 
-`start` gives a started program's process number, over 1; a started `/bin/sh` finds its own number, process group and session all equal to that number in `/proc/self/stat`, and `linux::wait` gives `Exited(0)`. A program that ends with 127 by itself is started: `start` gives its number, over 1, the output is empty, and `wait` gives `Exited(127)`. A start that fails names what failed and leaves the output empty: an `execute` failure names the program path and Linux's error number — 8 for a plain file that is not a program, 13 for a file without execute bits, and 2 for a missing path — and the error names `execute` as the failed step, not `close_range_cloexec`. For each of these execute failures, `run` gives the same error as `start`. With every descriptor in use, opening the folder names the folder and 24, `pipe` names `pipe` and 24, and `/dev/null` names `/dev/null` and 24; `run` with every descriptor in use names `pipe` and 24, and `run_started` with every descriptor in use names `pidfd_open` and 24, kills the program's group so a background writer that ignores TERM does not write its file, waits for it so `linux::look` gives 10, and leaves its output empty. `failure_of` gives 24 for -24, and 0 for 0 and 17; `parent_failure` gives 0 for (123, 123) and 3 for (1, 123); `first_failure` gives nothing for `[]` or `[0, 0, 0]`, `Some((1, 24))` for `[0, 24, 13]`, and `Some((0, 13))` for `[13, 24]`; `step_name` gives `setsid`, `die_with_parent`, `getppid`, `signal_as_usual`, `unblock_signals`, `fchdir`, `dup2`, `dup2`, `dup2`, `close_range_cloexec`, `prctl_set_no_new_privs`, `landlock_restrict_self`, `execute` for 0 through 12, and `unknown` for 13 and 99.
+`start` gives a started program's process number, over 1; a started `/bin/sh` finds its own number, process group and session all equal to that number in `/proc/self/stat`, and `linux::wait` gives `Exited(0)`. A program that ends with 127 by itself is started: `start` gives its number, over 1, the output is empty, and `wait` gives `Exited(127)`. A start that fails names what failed and leaves the output empty: an `execute` failure names the program path and Linux's error number — 8 for a plain file that is not a program, 13 for a file without execute bits, and 2 for a missing path — and the error names `execute` as the failed step, not `close_range_cloexec`. For each of these execute failures, `run` gives the same error as `start`. With every descriptor in use, opening the folder names the folder and 24, `pipe` names `pipe` and 24, and `/dev/null` names `/dev/null` and 24; `run` with every descriptor in use names `pipe` and 24, and `run_started` with every descriptor in use names `pidfd_open` and 24, kills the program's group so a background writer that ignores TERM does not write its file, waits for it so `linux::look` gives 10, and leaves its output empty. `failure_of` gives 24 for -24, and 0 for 0 and 17; `parent_failure` gives 0 for (123, 123) and 3 for (1, 123); `first_failure` gives nothing for `[]` or `[0, 0, 0]`, `Some((1, 24))` for `[0, 24, 13]`, and `Some((0, 13))` for `[13, 24]`; `step_name` gives `setsid`, `take_terminal`, `die_with_parent`, `getppid`, `signal_as_usual`, `unblock_signals`, `fchdir`, `dup2`, `dup2`, `dup2`, `close_range_cloexec`, `prctl_set_no_new_privs`, `landlock_restrict_self`, `execute` for 0 through 13, and `unknown` for 14 and 99.
 
 Tests: t_process::a_started_program_has_its_number_and_group, t_process::a_program_that_ends_with_127_is_started, t_process::a_failed_start_names_what_failed, t_process::descriptors_run_out_with_emfile, t_process::run_descriptors_run_out_with_emfile, t_process::decision_functions
+
+### REQ_PROCESS_TERMINAL
+
+Starting a program in a terminal
+
+`start_in_terminal` starts a program in the terminal whose number is as `linux::terminal_number` gives it, with this process holding its other end unlocked: a shell sees `/dev/pts/NUMBER` as `tty`, its descriptors 0, 1 and 2 are a terminal, and what it writes to `/dev/tty` comes out at the other end. The program works in its folder and has its names. `Started.number` is the program's number and that of its group; `Started.end` is a descriptor from `std::os::linux::pidfd_open` for which `linux::ready` says the program ended while its number is still its own, and `linux::wait` then gives `Exited(7)` and frees the number. After what the program wrote, reading the other end gives 5 (EIO). A program with a fence is kept to it: it reads a file under `reads` and not one outside. A program word in no PATH folder is named in the error; a program path that doesn't exist fails in `execute`, naming its path and 2; a file that isn't a program fails in `execute`, naming its path and 8; and a terminal that isn't there is named as `/dev/pts/NUMBER` with 2.
+
+Tests: t_process::a_program_in_a_terminal_has_it_as_its_terminal, t_process::a_program_in_a_terminal_ends_and_is_waited, t_process::a_program_in_a_terminal_reports_failures, t_process::a_program_in_a_terminal_respects_its_fence
 
 ### REQ_PROCESS_OUTPUT
 
@@ -187,10 +195,12 @@ Whose child a process is
 
 Tests: t_process::a_parent_is_found_behind_any_name
 
-## Exclusions (5)
+## Exclusions (7)
 
-- `process::start entry [0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:1] return`: fork fails only when Linux has no room for one more process, which no input brings about.
-- `process::start entry [0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:1,9:1] return`: fork fails only when Linux has no room for one more process, which no input brings about.
+- `process::start entry [0:0,1:0,2:0,3:1] return`: fork fails only when Linux has no room for one more process, which no input brings about.
+- `process::start entry [0:0,1:0,2:1,3:1] return`: fork fails only when Linux has no room for one more process, which no input brings about.
+- `process::start_in_terminal entry [0:0,1:0,2:0,3:1] return`: fork fails only when Linux has no room for one more process, which no input brings about.
+- `process::start_in_terminal entry [0:0,1:0,2:1,3:1] return`: fork fails only when Linux has no room for one more process, which no input brings about.
 - `process::add_paths entry [0:0,1:0,2:1] return`: fstat on a descriptor just opened with O_PATH cannot fail, which no input brings about.
 - `process::add_paths loop.0 [0:0,1:0,2:1] return`: fstat on a descriptor just opened with O_PATH cannot fail, which no input brings about.
 - `process::prepare_fence entry [0:1] return`: landlock_create_ruleset refuses only on a kernel without Landlock, before 6.2, or with a refused step, which this box's kernel does not bring about; create_ruleset is tested with stand-in answers.

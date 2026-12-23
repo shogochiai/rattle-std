@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{PipeReader, PipeWriter, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::Instant;
 
@@ -25,6 +25,12 @@ pub struct Program {
     pub folder: String,
     pub names: Vec<String>,
     pub fence: Option<Fence>,
+}
+
+/// A program started in a terminal: its number, which is also its group's, and the descriptor that says when it ended.
+pub struct Started {
+    pub number: i32,
+    pub end: OwnedFd,
 }
 
 /// How long a program may run and how much of its output is kept.
@@ -422,6 +428,7 @@ pub fn first_failure(answers: &[i32]) -> Option<(usize, i32)> {
 pub fn step_name(step: usize) -> &'static str {
     let names = [
         "setsid",
+        "take_terminal",
         "die_with_parent",
         "getppid",
         "signal_as_usual",
@@ -442,9 +449,7 @@ pub fn step_name(step: usize) -> &'static str {
     }
 }
 
-/// Starts a program with its output and errors in `output`, giving its number or why it didn't start. The caller
-/// has to wait for it with `linux::wait`.
-pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
+fn prepared_program(program: &Program) -> Result<(String, linux::Words, linux::Words), String> {
     let word = match program.words.first() {
         Some(word) => word,
         None => return Err("program has no word".to_string()),
@@ -461,25 +466,50 @@ pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
         Some(words) => words,
         None => return Err(format!("program {word}: a text has a zero")),
     };
-    let folder_file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(0x210000)
-        .open(program.folder.as_str())
-    {
-        Ok(file) => file,
-        Err(error) => return Err(format!("folder {}: {error}", program.folder)),
-    };
-    let (mut report_reader, report_writer) = match std::io::pipe() {
-        Ok(pair) => pair,
-        Err(error) => return Err(format!("pipe: {error}")),
-    };
+    Ok((path, words, names))
+}
+
+fn open_folder(folder: &str) -> Result<std::fs::File, String> {
+    match OpenOptions::new().read(true).custom_flags(0x210000).open(folder) {
+        Ok(file) => Ok(file),
+        Err(error) => Err(format!("folder {folder}: {error}")),
+    }
+}
+
+fn report_pipe() -> Result<(PipeReader, PipeWriter), String> {
+    match std::io::pipe() {
+        Ok(pair) => Ok(pair),
+        Err(error) => Err(format!("pipe: {error}")),
+    }
+}
+
+fn prepare(program: &Program) -> Result<(String, linux::Words, linux::Words, std::fs::File, PipeReader, PipeWriter, Option<u32>), String> {
+    let (path, words, names) = prepared_program(program)?;
+    let folder_file = open_folder(program.folder.as_str())?;
+    let (report_reader, report_writer) = report_pipe()?;
+    let ruleset = prepared_fence(program, &path)?;
+    Ok((path, words, names, folder_file, report_reader, report_writer, ruleset))
+}
+
+fn wait_report(child: i32, mut report_reader: PipeReader, path: &str) -> Result<i32, String> {
+    let mut report: Vec<u8> = Vec::new();
+    let _ = report_reader.read_to_end(&mut report);
+    match failure_message(&report, path) {
+        Some(error) => {
+            let _ = linux::wait(child);
+            Err(error)
+        }
+        None => Ok(child),
+    }
+}
+
+/// Starts a program with its output and errors in `output`, giving its number or why it didn't start. The caller
+/// has to wait for it with `linux::wait`.
+pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
+    let (path, words, names, folder_file, report_reader, report_writer, ruleset) = prepare(program)?;
     let null_file = match OpenOptions::new().read(true).open("/dev/null") {
         Ok(file) => file,
         Err(error) => return Err(format!("open /dev/null: {error}")),
-    };
-    let ruleset = match prepared_fence(program, &path) {
-        Ok(ruleset) => ruleset,
-        Err(error) => return Err(error),
     };
     let parent = std::process::id() as i32;
     let report_fd = report_writer.as_raw_fd() as u32;
@@ -488,7 +518,7 @@ pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
     let folder_fd = folder_file.as_raw_fd() as u32;
     let _ = linux::signal_as_usual(17);
     let child_result = linux::start(|| {
-        run_child(&words, &names, report_fd, null_fd, output_fd, folder_fd, parent, ruleset)
+        run_child(&words, &names, report_fd, null_fd, output_fd, folder_fd, parent, ruleset, None)
     });
     if let Some(ruleset) = ruleset {
         unsafe {
@@ -500,15 +530,49 @@ pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
         Err(error) => return Err(format!("fork: {error}")),
     };
     drop(report_writer);
-    let mut report: Vec<u8> = Vec::new();
-    let _ = report_reader.read_to_end(&mut report);
-    match failure_message(&report, &path) {
-        Some(error) => {
-            let _ = linux::wait(child);
-            Err(error)
+    wait_report(child, report_reader, &path)
+}
+
+/// Starts a program in the terminal whose number `terminal` is, whose other end this process holds unlocked. The
+/// program's descriptors 0, 1 and 2 are `/dev/pts/NUMBER`, which is also the terminal of its session, so it can open
+/// `/dev/tty`. `Started.number` is the program's number and that of its group; `Started.end` is ready when the program
+/// has ended, while its number is still its own, so kill what is left of its group first and then call `linux::wait`,
+/// which frees the number.
+pub fn start_in_terminal(program: &Program, terminal: u32) -> Result<Started, String> {
+    let (path, words, names, folder_file, report_reader, report_writer, ruleset) = prepare(program)?;
+    let terminal_path = format!("/dev/pts/{terminal}");
+    let terminal_file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(0x100)
+        .open(terminal_path.as_str())
+    {
+        Ok(file) => file,
+        Err(error) => return Err(format!("terminal {terminal_path}: {error}")),
+    };
+    let parent = std::process::id() as i32;
+    let report_fd = report_writer.as_raw_fd() as u32;
+    let terminal_fd = terminal_file.as_raw_fd() as u32;
+    let folder_fd = folder_file.as_raw_fd() as u32;
+    let _ = linux::signal_as_usual(17);
+    let child_result = linux::start(|| {
+        run_child(&words, &names, report_fd, terminal_fd, terminal_fd, folder_fd, parent, ruleset, Some(terminal_fd))
+    });
+    if let Some(ruleset) = ruleset {
+        unsafe {
+            std::os::linux::close(ruleset);
         }
-        None => Ok(child),
     }
+    drop(terminal_file);
+    let child = match child_result {
+        Ok(child) => child,
+        Err(error) => return Err(format!("fork: {error}")),
+    };
+    drop(report_writer);
+    let child = wait_report(child, report_reader, &path)?;
+    let answer = std::os::linux::pidfd_open(child as u32, 0);
+    let end = unsafe { OwnedFd::from_raw_fd(answer as i32) };
+    Ok(Started { number: child, end })
 }
 
 fn at_folder(folder: &str, path: &str) -> String {
@@ -615,6 +679,7 @@ fn run_child(
     folder: u32,
     parent: i32,
     ruleset: Option<u32>,
+    terminal: Option<u32>,
 ) -> ! {
     let (fence_first, fence_second) = match ruleset {
         Some(fd) => (
@@ -625,6 +690,10 @@ fn run_child(
     };
     let answers = [
         failure_of(std::os::linux::setsid()),
+        match terminal {
+            Some(stream) => linux::take_terminal(stream as i32),
+            None => 0,
+        },
         linux::die_with_parent(9),
         parent_failure(std::os::linux::getppid(), parent),
         linux::signal_as_usual(13),
@@ -638,7 +707,7 @@ fn run_child(
         fence_second,
     ];
     let (step, error) = first_failure(&answers).unwrap_or_else(|| {
-        (12usize, linux::execute(words, names))
+        (13usize, linux::execute(words, names))
     });
     let bytes = [step as u8, error as u8];
     std::os::linux::write(report, &bytes);

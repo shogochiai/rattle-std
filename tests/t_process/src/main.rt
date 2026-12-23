@@ -19,6 +19,10 @@ fn main() {
     a_started_program_has_its_number_and_group();
     a_program_that_ends_with_127_is_started();
     a_failed_start_names_what_failed();
+    a_program_in_a_terminal_has_it_as_its_terminal();
+    a_program_in_a_terminal_ends_and_is_waited();
+    a_program_in_a_terminal_reports_failures();
+    a_program_in_a_terminal_respects_its_fence();
     descriptors_run_out_with_emfile();
     run_descriptors_run_out_with_emfile();
     runs_exit_and_are_gone();
@@ -526,6 +530,165 @@ fn a_failed_start_names_what_failed() {
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
 
+fn terminal_master() -> (std::fs::File, u32) {
+    let master = std::fs::OpenOptions::new().read(true).write(true).open("/dev/ptmx").unwrap();
+    let descriptor = master.as_raw_fd();
+    assert!(linux::unlock_terminal(descriptor) == 0);
+    let number = linux::terminal_number(descriptor).unwrap();
+    (master, number)
+}
+
+fn read_terminal(master: &mut std::fs::File, millis: u64) -> (Vec<u8>, Option<i32>) {
+    let beginning = std::time::Instant::now();
+    let mut all: Vec<u8> = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        if beginning.elapsed().as_millis() as u64 >= millis {
+            return (all, Some(-1));
+        }
+        let (readable, _) = linux::ready(master.as_raw_fd(), -1, 50);
+        if readable {
+            match master.read(&mut buffer) {
+                Ok(0) => return (all, None),
+                Ok(count) => {
+                    for byte in buffer.iter().take(count) {
+                        all.push(*byte);
+                    }
+                }
+                Err(error) => return (all, error.raw_os_error()),
+            }
+        }
+    }
+}
+
+fn a_program_in_a_terminal_has_it_as_its_terminal() {
+    let folder = temp_folder("terminal-stdio");
+    let (mut master, number) = terminal_master();
+    let command = "read a b c d e f rest < /proc/self/stat; /usr/bin/tty; test -t 0 && test -t 1 && test -t 2 && echo all_tty; echo tty_mark > /dev/tty; /bin/pwd; echo names=$A,$B; echo ids=$a,$e,$f";
+    let prog = program(&["/bin/sh", "-c", command], &folder, &["A=one", "B=two"]);
+    let started = process::start_in_terminal(&prog, number).unwrap();
+    let child = started.number;
+    let (bytes, error) = read_terminal(&mut master, 60_000);
+    assert!(error == Some(5));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains(&format!("/dev/pts/{number}\r\n")));
+    assert!(text.contains("all_tty\r\n"));
+    assert!(text.contains("tty_mark\r\n"));
+    assert!(text.contains(&format!("{folder}\r\n")));
+    assert!(text.contains("names=one,two\r\n"));
+    assert!(text.contains(&format!("ids={child},{child},{child}\r\n")));
+    assert!(child > 1);
+    assert!(linux::wait(child).unwrap().end == End::Exited(0));
+    assert!(std::fs::metadata(format!("/proc/{child}").as_str()).is_err());
+    drop(started);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_program_in_a_terminal_ends_and_is_waited() {
+    let folder = temp_folder("terminal-end");
+    let (mut master, number) = terminal_master();
+    let prog = program(&["/bin/sh", "-c", "echo out; echo err >&2; exit 7"], &folder, &[]);
+    let started = process::start_in_terminal(&prog, number).unwrap();
+    let child = started.number;
+    let end_fd = started.end.as_raw_fd();
+    let end_link = std::fs::read_link(format!("/proc/self/fd/{end_fd}")).unwrap();
+    assert!(end_link.to_string_lossy() == "anon_inode:[pidfd]");
+    let end_info = std::fs::read_to_string(format!("/proc/self/fdinfo/{end_fd}")).unwrap();
+    assert!(end_info.contains(&format!("Pid:\t{child}\n")));
+    let (ended, _) = linux::ready(end_fd, -1, 60_000);
+    assert!(ended);
+    let live = format!("/proc/{child}");
+    assert!(std::fs::metadata(live.as_str()).is_ok());
+    let stat = std::fs::read_to_string(format!("/proc/{child}/stat")).unwrap();
+    assert!(stat.contains(") Z "));
+    assert!(linux::kill(child, 0) == 0);
+    assert!(linux::wait(child).unwrap().end == End::Exited(7));
+    assert!(std::fs::metadata(live.as_str()).is_err());
+    let (bytes, error) = read_terminal(&mut master, 60_000);
+    assert!(error == Some(5));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("out\r\n"));
+    assert!(text.contains("err\r\n"));
+    drop(started);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_program_in_a_terminal_reports_failures() {
+    let folder = temp_folder("terminal-failed");
+    let (mut missing_master, missing_number) = terminal_master();
+    let missing = "/no/such/rattle-terminal-program";
+    let missing_prog = program(&[missing], &folder, &[]);
+    let missing_error = process::start_in_terminal(&missing_prog, missing_number).err().unwrap();
+    assert!(missing_error.starts_with("execute failed"));
+    assert!(missing_error.contains(missing));
+    assert!(missing_error.contains("2"));
+    let (bytes, error) = read_terminal(&mut missing_master, 60_000);
+    assert!(bytes.is_empty());
+    assert!(error == Some(5));
+
+    let (mut plain_master, plain_number) = terminal_master();
+    let plain = format!("{folder}/plain");
+    write_file(&plain, "not a program\n", 0o755);
+    let plain_prog = fenced_program(
+        &[plain.as_str()],
+        &folder,
+        &[],
+        &[folder.as_str()],
+        &[],
+    );
+    let plain_error = process::start_in_terminal(&plain_prog, plain_number).err().unwrap();
+    assert!(plain_error.starts_with("execute failed"));
+    assert!(plain_error.contains(plain.as_str()));
+    assert!(plain_error.contains("8"));
+    let (bytes, error) = read_terminal(&mut plain_master, 60_000);
+    assert!(bytes.is_empty());
+    assert!(error == Some(5));
+
+    let unfound = "rattle-no-such-terminal-program";
+    let unfound_prog = program(&[unfound], &folder, &["PATH=/bin:/usr/bin"]);
+    let unfound_error = process::start_in_terminal(&unfound_prog, missing_number).err().unwrap();
+    assert!(unfound_error.contains(unfound));
+
+    let no_terminal_prog = program(&["/bin/sh", "-c", "exit 0"], &folder, &[]);
+    let missing_terminal = 999_999u32;
+    let missing_path = format!("/dev/pts/{missing_terminal}");
+    let terminal_error = process::start_in_terminal(&no_terminal_prog, missing_terminal).err().unwrap();
+    assert!(terminal_error.contains(missing_path.as_str()));
+    assert!(terminal_error.contains("2"));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_program_in_a_terminal_respects_its_fence() {
+    let folder = temp_folder("terminal-fence");
+    let reads_dir = format!("{folder}/reads");
+    let secret_dir = format!("{folder}/secret");
+    std::fs::create_dir_all(reads_dir.as_str()).unwrap();
+    std::fs::create_dir_all(secret_dir.as_str()).unwrap();
+    let data = format!("{reads_dir}/data");
+    let secret = format!("{secret_dir}/secret");
+    write_file(&data, "readable\n", 0o644);
+    write_file(&secret, "hidden\n", 0o644);
+    let (mut master, number) = terminal_master();
+    let command = format!("cat {data}; if cat {secret} 2>/dev/null; then echo secret_read; else echo secret_denied; fi");
+    let prog = fenced_program(
+        &["/bin/sh", "-c", command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+        &[reads_dir.as_str()],
+        &[],
+    );
+    let started = process::start_in_terminal(&prog, number).unwrap();
+    let child = started.number;
+    let (bytes, error) = read_terminal(&mut master, 60_000);
+    assert!(error == Some(5));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("readable\r\n"));
+    assert!(text.contains("secret_denied\r\n"));
+    assert!(linux::wait(child).unwrap().end == End::Exited(0));
+    drop(started);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
 fn exhaust_descriptors() -> Vec<std::fs::File> {
     let mut files: Vec<std::fs::File> = Vec::new();
     loop {
@@ -579,19 +742,20 @@ fn decision_functions() {
     assert!(process::first_failure(&[0, 24, 13]) == Some((1, 24)));
     assert!(process::first_failure(&[13, 24]) == Some((0, 13)));
     assert!(process::step_name(0) == "setsid");
-    assert!(process::step_name(1) == "die_with_parent");
-    assert!(process::step_name(2) == "getppid");
-    assert!(process::step_name(3) == "signal_as_usual");
-    assert!(process::step_name(4) == "unblock_signals");
-    assert!(process::step_name(5) == "fchdir");
-    assert!(process::step_name(6) == "dup2");
+    assert!(process::step_name(1) == "take_terminal");
+    assert!(process::step_name(2) == "die_with_parent");
+    assert!(process::step_name(3) == "getppid");
+    assert!(process::step_name(4) == "signal_as_usual");
+    assert!(process::step_name(5) == "unblock_signals");
+    assert!(process::step_name(6) == "fchdir");
     assert!(process::step_name(7) == "dup2");
     assert!(process::step_name(8) == "dup2");
-    assert!(process::step_name(9) == "close_range_cloexec");
-    assert!(process::step_name(10) == "prctl_set_no_new_privs");
-    assert!(process::step_name(11) == "landlock_restrict_self");
-    assert!(process::step_name(12) == "execute");
-    assert!(process::step_name(13) == "unknown");
+    assert!(process::step_name(9) == "dup2");
+    assert!(process::step_name(10) == "close_range_cloexec");
+    assert!(process::step_name(11) == "prctl_set_no_new_privs");
+    assert!(process::step_name(12) == "landlock_restrict_self");
+    assert!(process::step_name(13) == "execute");
+    assert!(process::step_name(14) == "unknown");
     assert!(process::step_name(99) == "unknown");
 }
 
@@ -623,6 +787,7 @@ fn limit_decisions() {
 
 fn count_decisions() {
     assert!(process::processor_millis(2_500_000, 1_200_000) == 3700);
+    assert!(process::processor_millis(999, 999) == 1);
     assert!(process::processor_millis(u64::MAX, 1) == u64::MAX / 1000);
 
     let exited = process::ended_from(
@@ -721,6 +886,10 @@ fn count_decisions() {
     assert!(failed.contains("wait"));
     assert!(failed.contains("10"));
 
+    assert!(ProcessEnd::Exited(1) == ProcessEnd::Exited(1));
+    assert!(ProcessEnd::Killed(1) == ProcessEnd::Killed(1));
+    assert!(ProcessEnd::TimeUp == ProcessEnd::TimeUp);
+    assert!(ProcessEnd::Unwanted == ProcessEnd::Unwanted);
     assert!(ProcessEnd::Exited(1) != ProcessEnd::Exited(2));
     assert!(ProcessEnd::Exited(1) != ProcessEnd::Killed(1));
     assert!(ProcessEnd::Exited(1) != ProcessEnd::TimeUp);
@@ -983,7 +1152,7 @@ fn a_setsid_child_goes_on() {
     let pid_file = format!("{folder}/pid");
     let marker = format!("{folder}/marker");
     let command = format!(
-        "/usr/bin/setsid /bin/sh -c 'echo $$ > {pid_file}; /bin/sleep 1; echo done > {marker}' & while [ ! -f {pid_file} ]; do /bin/sleep 0.01; done; exit 0"
+        "/usr/bin/setsid /bin/sh -c 'echo $$ > {pid_file}; /bin/sleep 1; echo done > {marker}' & while [ ! -s {pid_file} ]; do /bin/sleep 0.01; done; exit 0"
     );
     let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
     let ended = process::run(&prog, &Limits { millis: 5000, bytes: 100 }, || true).unwrap();
@@ -1006,8 +1175,11 @@ fn a_setsid_child_goes_on() {
 
 fn processor_and_memory_counts_are_reported() {
     let folder = temp_folder("runcounts");
+    // The box may be busy, so the busy child gets a higher priority than this process.
+    let _ = std::os::linux::setpriority(0, 0, 0xfffffff0);
     let prog = program(&["/bin/sh", "-c", "while :; do :; done"], &folder, &[]);
     let ended = process::run(&prog, &Limits { millis: 200, bytes: 100 }, || true).unwrap();
+    let _ = std::os::linux::setpriority(0, 0, 0);
     assert!(ended.end == ProcessEnd::TimeUp);
     assert!(ended.millis >= 150);
     assert!(ended.millis < 2000);
@@ -1196,7 +1368,7 @@ fn threads_start_programs_at_once() {
     let second = std::thread::spawn(move || {
         second_b1.wait();
         let quick_command = format!(
-            "while [ ! -f {second_pid_file} ]; do /bin/sleep 0.01; done; read p < {second_pid_file}; if kill -0 \"$p\" 2>/dev/null; then echo ok; else echo gone; fi; (/bin/ls /proc/$$/fd > {second_fd_file}); exit 0"
+            "while [ ! -s {second_pid_file} ]; do /bin/sleep 0.01; done; read p < {second_pid_file}; if kill -0 \"$p\" 2>/dev/null; then echo ok; else echo gone; fi; (/bin/ls /proc/$$/fd > {second_fd_file}); exit 0"
         );
         let quick_prog = program(
             &["/bin/sh", "-c", quick_command.as_str()],
@@ -1681,12 +1853,19 @@ fn what_a_program_leaves_behind_is_ended() {
     let child = process::start(&shell, &shell_writer).unwrap();
     drop(shell_writer);
     let mut waited = 0;
-    while std::fs::metadata(pid_file.as_str()).is_err() && waited < 200 {
+    let mut pid_text = String::new();
+    while waited < 200 {
+        if let Ok(text) = std::fs::read_to_string(pid_file.as_str()) {
+            if !text.trim().is_empty() {
+                pid_text = text;
+                break;
+            }
+        }
         std::thread::sleep(std::time::Duration::from_millis(10));
         waited += 1;
     }
-    assert!(std::fs::metadata(pid_file.as_str()).is_ok());
-    let text = std::fs::read_to_string(pid_file.as_str()).unwrap();
+    assert!(!pid_text.trim().is_empty());
+    let text = pid_text;
     let numbers: Vec<i32> = text.split_whitespace().map(|number| number.parse().unwrap()).collect();
     let paths: Vec<String> = numbers.iter().map(|number| format!("/proc/{number}")).collect();
     let lives = |path: &String| std::fs::metadata(path).is_ok();
