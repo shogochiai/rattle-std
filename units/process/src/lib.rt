@@ -310,9 +310,20 @@ pub fn run<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) ->
 pub fn run_whole<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
     let _ = linux::adopt_orphans();
     let (child, reader, writer) = start_piped(program)?;
-    let ended = run_started(child, reader, writer, limits, move || {
+    let ended = finish(child, reader, writer, limits, move || {
         take_ends(child);
         is_wanted()
+    }, |child| {
+        // Nothing waits for the program alone: a child of its own may trace it, and its end cannot be taken
+        // before the tracer has ended. So look for its end while ending the children that it has left.
+        std::iter::repeat_with(|| {
+            hit_children(child);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            linux::look(child).ok().flatten()
+        })
+        .flatten()
+        .next()
+        .ok_or(10)
     });
     end_children();
     ended
@@ -333,6 +344,17 @@ pub fn run_started<F: Fn() -> bool>(
     limits: &Limits,
     is_wanted: F,
 ) -> Result<Ended, String> {
+    finish(child, reader, writer, limits, is_wanted, linux::wait)
+}
+
+fn finish<F: Fn() -> bool, W: Fn(i32) -> Result<linux::Ended, i32>>(
+    child: i32,
+    reader: PipeReader,
+    writer: PipeWriter,
+    limits: &Limits,
+    is_wanted: F,
+    wait_for: W,
+) -> Result<Ended, String> {
     let pidfd = watched(child)?;
     let beginning = Instant::now();
     drop(writer);
@@ -352,7 +374,7 @@ pub fn run_started<F: Fn() -> bool>(
     let millis = beginning.elapsed().as_millis() as u64;
     let _ = linux::kill_group(child, 9);
     drain_pipe(reader_fd, &mut buffer, &mut output, &mut is_cut, limits.bytes);
-    let result = ended_from(chosen, linux::wait(child), output, is_cut, millis);
+    let result = ended_from(chosen, wait_for(child), output, is_cut, millis);
     result
 }
 
@@ -738,6 +760,14 @@ fn failure_message(report: &[u8], path: &str) -> Option<String> {
     }
 }
 
+fn make_signals_usual() -> i32 {
+    let answers: Vec<i32> = (1..=64u32)
+        .filter(|signal| *signal != 9 && *signal != 19)
+        .map(linux::signal_as_usual)
+        .collect();
+    first_failure(&answers).unwrap_or((0, 0)).1
+}
+
 fn run_child(
     words: &linux::Words,
     names: &linux::Words,
@@ -765,7 +795,7 @@ fn run_child(
         },
         linux::die_with_parent(9),
         parent_failure(std::os::linux::getppid(), parent),
-        linux::signal_as_usual(13),
+        make_signals_usual(),
         linux::unblock_signals(),
         failure_of(std::os::linux::fchdir(folder)),
         failure_of(unsafe { std::os::linux::dup2(input, 0) }),
@@ -783,17 +813,66 @@ fn run_child(
     std::os::linux::exit_group(127);
 }
 
-/// Ends all children of this process with the signal 9 and waits for them, again and again until it has none that it can
-/// end. After `linux::adopt_orphans` that is all that this process has started and all that those have started, also what
-/// has a session or a group of its own: what a child leaves behind is a child of this process, and ends in the next round.
+/// Ends all children of this process with the signal 9, again and again until it has none that it can end. After
+/// `linux::adopt_orphans` that is all that this process has started and all that those have started, also what has a
+/// session or a group of its own: what a child leaves behind is a child of this process, and ends in the next round.
 /// Not for a process in which another thread waits for a child of its own.
 pub fn end_children() {
-    std::iter::repeat_with(end_each_child).take_while(|count| *count > 0).for_each(drop);
+    while hit_children(0) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
-/// Ends the children that this process has now, and says how many it reached.
-fn end_each_child() -> usize {
-    children().into_iter().filter(|child| linux::kill(*child, 9) == 0).map(linux::wait).count()
+/// One look at this process's children. It takes the ends that are there, as `take_ends(but)` does, sends the signal 9 to
+/// every child that is left, and waits for none of them. It says whether it has reached one, or whether Linux had no room
+/// for now to look for them.
+pub fn hit_children(but: i32) -> bool {
+    let Some(children) = find_children() else {
+        return true;
+    };
+    children
+        .into_iter()
+        .filter(|child| *child != but)
+        .fold(false, |reached, child| {
+            let ended = linux::look(child).ok().flatten().is_some();
+            let killed = if ended { false } else { linux::kill(child, 9) == 0 };
+            reached | ended | killed
+        })
+}
+
+/// The numbers in one list of children, from what reading it gave, or nothing if Linux has no room for now to read it.
+/// The list of a thread that has ended meanwhile isn't there, and has nobody in it.
+pub fn children_in(read: Result<Vec<u8>, std::io::Error>) -> Option<Vec<i32>> {
+    match read {
+        Ok(bytes) => Some(
+            String::from_utf8_lossy(&bytes)
+                .split_whitespace()
+                .filter_map(|word| word.parse::<i32>().ok())
+                .collect(),
+        ),
+        Err(error) => {
+            if no_room(error_number(error)) {
+                None
+            } else {
+                Some(Vec::new())
+            }
+        }
+    }
+}
+
+fn find_children() -> Option<Vec<i32>> {
+    let all = match std::fs::read_dir("/proc/self/task") {
+        Ok(all) => all,
+        Err(error) => return children_in(Err(error)),
+    };
+    let lists: Option<Vec<Vec<i32>>> = all
+        .filter_map(|entry| entry.ok())
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            children_in(std::fs::read(format!("/proc/self/task/{name}/children")))
+        })
+        .collect();
+    lists.map(|lists| lists.into_iter().flatten().collect())
 }
 
 /// Takes the ends of those of this process's children that have ended, but not that of the child with this number,
@@ -801,20 +880,11 @@ fn end_each_child() -> usize {
 /// what has lost its parent becomes the child of the first process of a container, for example, and stays in /proc
 /// after its end until that is taken.
 pub fn take_ends(but: i32) {
-    let _ = std::fs::read_dir("/proc/self/task").ok().map(|all| {
-        all.filter_map(|entry| entry.ok()).for_each(|entry| {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let _ = std::fs::read(format!("/proc/self/task/{name}/children")).ok().map(|text| {
-                String::from_utf8_lossy(&text)
-                    .split_whitespace()
-                    .filter_map(|word| word.parse::<i32>().ok())
-                    .filter(|child| *child != but)
-                    .for_each(|child| {
-                        let _ = linux::look(child);
-                    });
-            });
-        });
-    });
+    for child in find_children().unwrap_or(Vec::new()) {
+        if child != but {
+            let _ = linux::look(child);
+        }
+    }
 }
 
 /// Whether an error's number means that Linux has no room for now to open or read something.
@@ -892,20 +962,6 @@ pub fn until_twice_false<F: FnMut() -> bool>(look: F) {
 pub fn end_marked(name: &str) {
     let own = std::os::linux::getpid() as i32;
     until_twice_false(|| look_marked(name, own));
-}
-
-/// The numbers of this process's children.
-fn children() -> Vec<i32> {
-    let own = std::os::linux::getpid() as i32;
-    let all = std::fs::read_dir("/proc").map(|all| {
-        let names = all.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().to_string());
-        names.filter(|name| parent_of(name) == Some(own)).filter_map(|name| name.parse().ok()).collect()
-    });
-    all.unwrap_or(Vec::new())
-}
-
-fn parent_of(name: &str) -> Option<i32> {
-    std::fs::read(format!("/proc/{name}/stat")).ok().and_then(|stat| parent_in(&stat))
 }
 
 /// The number of a process's parent, from what /proc/NUMBER/stat says of it: NUMBER (NAME) STATE PARENT, and more. The

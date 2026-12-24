@@ -109,9 +109,9 @@ Shown for the inputs of its tests: t_process::own_names_are_the_utf8_ones, t_pro
 
 What a started program sees
 
-`start` runs the program with its standard input from `/dev/null`, so a shell's `read` gets nothing and ends with status 1, and with standard output and standard error both on `output`, so `echo out` and `echo err >&2` appear together as `out` then `err`. No other descriptor of the calling process stays open: with an extra file open and the caller's own standard input replaced, `/proc/$$/fd` of a started shell lists only the lines `0`, `1` and `2`. Signals are usual: a shell that sends itself `PIPE` ends as `Killed(13)`, and one that sends itself `TERM` while the caller blocks `TERM` ends as `Killed(15)`. When the thread that started the program ends, the program is killed by signal 9 (`Killed(9)`), while a child that the program itself started keeps running (`linux::kill(child, 0)` gives 0) and can then be killed with 9 (`linux::kill(child, 9)` gives 0).
+`start` runs the program with its standard input from `/dev/null`, so a shell's `read` gets nothing and ends with status 1, and with standard output and standard error both on `output`, so `echo out` and `echo err >&2` appear together as `out` then `err`. No other descriptor of the calling process stays open: with an extra file open and the caller's own standard input replaced, `/proc/$$/fd` of a started shell lists only the lines `0`, `1` and `2`. Signals are usual: a shell that sends itself `PIPE` ends as `Killed(13)`, and one that sends itself `TERM` while the caller blocks `TERM` ends as `Killed(15)`. What the caller ignores isn't ignored in the program: `SigIgn` in its /proc/PID/status is 0. When the thread that started the program ends, the program is killed by signal 9 (`Killed(9)`), while a child that the program itself started keeps running (`linux::kill(child, 0)` gives 0) and can then be killed with 9 (`linux::kill(child, 9)` gives 0).
 
-Shown for the inputs of its tests: t_process::the_surroundings_of_the_program, t_process::a_program_ends_when_its_thread_ends
+Shown for the inputs of its tests: t_process::the_surroundings_of_the_program, t_process::a_program_ends_when_its_thread_ends, t_process::what_the_caller_ignores_is_usual_in_the_program, t_process::signals_program_mode
 
 ### REQ_PROCESS_STREAMS
 
@@ -213,9 +213,9 @@ Shown for the inputs of its tests: t_process::fence_rights_and_kernel_negotiatio
 
 A process can end all that it has started
 
-After `linux::adopt_orphans` a process that a program leaves running is a child of this one, also if it has a session of its own. `end_children` ends it, and what it has started itself. Without a child it does nothing.
+After `linux::adopt_orphans` a process that a program leaves running is a child of this one, also if it has a session of its own. `end_children` ends it, and what it has started itself. Without a child it does nothing. `hit_children` is one look of it: it sends the signal 9 to every child and waits for none, takes the ends that are there but for that of the child with the given number, and says whether it has reached a child. If Linux has no room for now to look, it says so, too, and `end_children` looks again until it has.
 
-Shown for the inputs of its tests: t_process::what_a_program_leaves_behind_is_ended
+Shown for the inputs of its tests: t_process::what_a_program_leaves_behind_is_ended, t_process::every_child_is_hit_and_none_waited_for, t_process::children_are_looked_for_until_there_is_room, t_process::what_a_list_of_children_says
 
 ### REQ_PROCESS_MARKED
 

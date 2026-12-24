@@ -12,6 +12,7 @@ use process::{End as ProcessEnd, Ended as ProcessEnded, Limits, Program};
 fn main() {
     whole_program_mode();
     marked_program_mode();
+    signals_program_mode();
     own_names_are_the_utf8_ones();
     program_path_decisions();
     the_folder_is_where_the_program_works();
@@ -67,6 +68,10 @@ fn main() {
     one_look_says_what_it_has_found();
     it_comes_back_after_two_looks_in_vain();
     ends_are_taken_but_for_one();
+    every_child_is_hit_and_none_waited_for();
+    children_are_looked_for_until_there_is_room();
+    what_a_list_of_children_says();
+    what_the_caller_ignores_is_usual_in_the_program();
 }
 
 fn program(words: &[&str], folder: &str, names: &[&str]) -> Program {
@@ -2371,6 +2376,22 @@ fn marked_program_mode() {
     }
 }
 
+fn signals_program_mode() {
+    let words: Vec<String> = std::env::args().collect();
+    if words.len() >= 2 && words.get(1).map(|word| word.as_str()) == Some("signals") {
+        let prog = program(
+            &["/bin/grep", "^Sig[BI]", "/proc/self/status"],
+            "/",
+            &["PATH=/bin:/usr/bin"],
+        );
+        let ended = process::run(&prog, &Limits { millis: 60000, bytes: 1000 }, || true).unwrap();
+        let mut out = std::io::stdout();
+        out.write_all(&ended.output).unwrap();
+        out.flush().unwrap();
+        std::process::exit(0);
+    }
+}
+
 fn what_has_a_mark_is_ended() {
     let folder = temp_folder("marked");
     let mark_name = "RATTLE_TEST_MARK";
@@ -2692,5 +2713,111 @@ fn ends_are_taken_but_for_one() {
     assert!(linux::kill(c_child, 9) == 0);
     assert!(linux::wait(c_child).unwrap().end == End::Killed(9));
     assert!(std::fs::metadata(c_path.as_str()).is_err());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn every_child_is_hit_and_none_waited_for() {
+    let folder = temp_folder("hitall");
+    let mut sleeps: Vec<i32> = Vec::new();
+    for _ in 0..3 {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let prog = program(&["/bin/sleep", "1000"], &folder, &["PATH=/bin:/usr/bin"]);
+        let child = process::start(&prog, &writer).unwrap();
+        drop(writer);
+        drop(reader);
+        sleeps.push(child);
+    }
+    assert!(process::hit_children(0));
+    for child in sleeps {
+        let mut waited = 0usize;
+        let mut ended = linux::look(child).unwrap();
+        while ended.is_none() && waited < 6000 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            waited = waited.saturating_add(1);
+            ended = linux::look(child).unwrap();
+        }
+        assert!(ended.unwrap().end == End::Killed(9));
+    }
+    assert!(!process::hit_children(0));
+
+    let (shell_reader, shell_writer) = std::io::pipe().unwrap();
+    let shell_prog = program(&["/bin/sh", "-c", "exit 4"], &folder, &["PATH=/bin:/usr/bin"]);
+    let shell = process::start(&shell_prog, &shell_writer).unwrap();
+    drop(shell_writer);
+    drop(shell_reader);
+    let (sleep_reader, sleep_writer) = std::io::pipe().unwrap();
+    let sleep_prog = program(&["/bin/sleep", "1000"], &folder, &["PATH=/bin:/usr/bin"]);
+    let sleep = process::start(&sleep_prog, &sleep_writer).unwrap();
+    drop(sleep_writer);
+    drop(sleep_reader);
+
+    let shell_end = linux::open_process(shell).unwrap();
+    let (ended, _) = linux::ready(shell_end.as_raw_fd(), -1, 60_000);
+    assert!(ended);
+    assert!(process::hit_children(shell));
+    let mut waited = 0usize;
+    let mut sleep_ended = linux::look(sleep).unwrap();
+    while sleep_ended.is_none() && waited < 6000 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited = waited.saturating_add(1);
+        sleep_ended = linux::look(sleep).unwrap();
+    }
+    assert!(sleep_ended.unwrap().end == End::Killed(9));
+    assert!(linux::look(shell).unwrap().unwrap().end == End::Exited(4));
+    assert!(!process::hit_children(shell));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn children_are_looked_for_until_there_is_room() {
+    let folder = temp_folder("childrenroom");
+    let (reader, writer) = std::io::pipe().unwrap();
+    let prog = program(&["/bin/sleep", "1000"], &folder, &["PATH=/bin:/usr/bin"]);
+    let child = process::start(&prog, &writer).unwrap();
+    drop(writer);
+    drop(reader);
+
+    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread_ready = ready.clone();
+    let thread = std::thread::spawn(move || {
+        let mut files = exhaust_descriptors();
+        thread_ready.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(files.pop());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(files);
+    });
+    while !ready.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    process::take_ends(0);
+    process::end_children();
+    thread.join().unwrap();
+    assert!(linux::look(child).err() == Some(10));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn what_a_list_of_children_says() {
+    assert!(process::children_in(Ok(b"12 7 3405 ".to_vec())) == Some(vec![12, 7, 3405]));
+    assert!(process::children_in(Ok(Vec::new())) == Some(Vec::new()));
+    assert!(process::children_in(Err(std::io::Error::from_raw_os_error(2))) == Some(Vec::new()));
+    assert!(process::children_in(Err(std::io::Error::from_raw_os_error(3))) == Some(Vec::new()));
+    assert!(process::children_in(Err(std::io::Error::from_raw_os_error(12))) == None);
+    assert!(process::children_in(Err(std::io::Error::from_raw_os_error(23))) == None);
+    assert!(process::children_in(Err(std::io::Error::from_raw_os_error(24))) == None);
+}
+
+fn what_the_caller_ignores_is_usual_in_the_program() {
+    let folder = temp_folder("signals");
+    let program_path = std::env::current_exe().unwrap();
+    let program_text = program_path.to_string_lossy().to_string();
+    let command = format!(
+        "trap '' HUP INT QUIT ILL TRAP ABRT BUS FPE USR1 SEGV USR2 PIPE ALRM TERM TSTP TTIN TTOU; exec {program_text} signals"
+    );
+    let (_, output) = start_text(
+        &["/bin/sh", "-c", command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+    );
+    assert!(output == "SigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n");
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
