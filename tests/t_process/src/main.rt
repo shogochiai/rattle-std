@@ -10,6 +10,7 @@ use linux::End;
 use process::{End as ProcessEnd, Ended as ProcessEnded, Limits, Program};
 
 fn main() {
+    whole_program_mode();
     own_names_are_the_utf8_ones();
     program_path_decisions();
     the_folder_is_where_the_program_works();
@@ -59,6 +60,7 @@ fn main() {
     what_a_program_leaves_behind_is_ended();
     a_program_is_run_with_all_that_it_starts();
     what_ends_before_the_program_is_gone_from_proc();
+    a_new_process_runs_a_program_with_all_that_it_starts();
 }
 
 fn program(words: &[&str], folder: &str, names: &[&str]) -> Program {
@@ -2186,13 +2188,58 @@ fn what_a_program_leaves_behind_is_ended() {
 }
 
 
-fn a_program_is_run_with_all_that_it_starts() {
-    let folder = temp_folder("runwhole-exit");
+fn whole_program_mode() {
+    let words: Vec<String> = std::env::args().collect();
+    if words.len() >= 3 && words.get(1).map(|word| word.as_str()) == Some("whole") {
+        let folder = words.get(2).unwrap();
+        assert!(whole_check(folder));
+        std::process::exit(0);
+    }
+}
+
+fn whole_shell(folder: &str) -> (String, String) {
     let pid_file = format!("{folder}/pids");
     let temp_file = format!("{folder}/pids.tmp");
     let command = format!(
         "/usr/bin/setsid /bin/sh -c '/bin/sleep 1000 > /dev/null 2>&1 & echo $$ $! > {temp_file}; /bin/mv {temp_file} {pid_file}; wait' & while [ ! -f {pid_file} ]; do /bin/sleep 0.02; done; echo up; exit 7"
     );
+    (pid_file, command)
+}
+
+fn whole_check(folder: &str) -> bool {
+    let (pid_file, command) = whole_shell(folder);
+    let prog = program(&["/bin/sh", "-c", command.as_str()], folder, &[]);
+    let ended = process::run_whole(&prog, &Limits { millis: 60000, bytes: 100 }, || true);
+    let gone = match ended {
+        Ok(ended) => {
+            if ended.end != ProcessEnd::Exited(7) {
+                false
+            } else {
+                match std::fs::read_to_string(pid_file.as_str()) {
+                    Ok(text) => {
+                        let numbers: Vec<i32> = text
+                            .split_whitespace()
+                            .filter_map(|word| word.parse::<i32>().ok())
+                            .collect();
+                        numbers.len() == 2 && numbers.iter().all(|number| linux::kill(*number, 0) == 3)
+                    }
+                    Err(_) => false,
+                }
+            }
+        }
+        Err(_) => false,
+    };
+    if gone {
+        println!("all is gone");
+    } else {
+        println!("something is left");
+    }
+    gone
+}
+
+fn a_program_is_run_with_all_that_it_starts() {
+    let folder = temp_folder("runwhole-exit");
+    let (pid_file, command) = whole_shell(&folder);
     let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
     let ended = process::run_whole(&prog, &Limits { millis: 60000, bytes: 100 }, || true).unwrap();
     assert!(ended.end == ProcessEnd::Exited(7));
@@ -2289,5 +2336,20 @@ fn what_ends_before_the_program_is_gone_from_proc() {
     let ended = process::run_whole(&prog, &Limits { millis: 60000, bytes: 100 }, || true).unwrap();
     assert!(ended.end == ProcessEnd::Exited(3));
     assert!(ended.output == b"gone\n".to_vec());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_new_process_runs_a_program_with_all_that_it_starts() {
+    let folder = temp_folder("newwhole");
+    let prog = program(
+        &["/proc/self/exe", "whole", folder.as_str()],
+        folder.as_str(),
+        &["PATH=/usr/bin:/bin"],
+    );
+    let result = process::run(&prog, &Limits { millis: 60000, bytes: 100 }, || true);
+    process::end_children();
+    let ended = result.unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.output == b"all is gone\n".to_vec());
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
