@@ -93,6 +93,21 @@ text: `start` runs the program with its standard input from `/dev/null`, so a sh
   (`Killed(9)`), while a child that the program itself started keeps running (`linux::kill(child, 0)`
   gives 0) and can then be killed with 9 (`linux::kill(child, 9)` gives 0).
 tests: t_process::the_surroundings_of_the_program, t_process::a_program_ends_when_its_thread_ends
+[REQ_PROCESS_STREAMS]
+title: A program's streams lead where its caller says
+text: `start_with` starts a program whose standard input, output and errors are three descriptors of the calling
+  process. If the input and the output are one end of a connection, the program reads what is written to the
+  other end, and what it writes comes out there. Its errors come out where they lead, and nowhere else. Once
+  the other half of the connection is closed for writing, the program's input is at its end. The output of a
+  program can be the calling process's own errors while its errors are the calling process's own output, and
+  neither takes the place of the other. The program has no other descriptor than these three. The calling
+  process can go on using its own ones after the program has ended. When the thread that started the program
+  ends, the program is killed by signal 9. If every descriptor of the calling process is in use, the error
+  begins with `stream: ` and has 24. A program that isn't there is an error that names it.
+tests: t_process::a_program_has_the_streams_that_it_is_given,
+  t_process::streams_do_not_take_each_others_places,
+  t_process::a_program_ends_when_its_thread_ends,
+  t_process::descriptors_run_out_with_emfile
 [REQ_PROCESS_NOT_STARTED]
 title: A program that was not started
 text: `start` gives a started program's process number, over 1; a started `/bin/sh` finds its own number,

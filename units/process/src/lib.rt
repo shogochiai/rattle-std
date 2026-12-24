@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{PipeReader, PipeWriter, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::Instant;
 
@@ -25,6 +25,13 @@ pub struct Program {
     pub folder: String,
     pub names: Vec<String>,
     pub fence: Option<Fence>,
+}
+
+/// Where a started program's input, output and errors lead: what its descriptors 0, 1 and 2 are.
+pub struct Streams<'a> {
+    pub input: BorrowedFd<'a>,
+    pub output: BorrowedFd<'a>,
+    pub errors: BorrowedFd<'a>,
 }
 
 /// A program started in a terminal: its number, which is also its group's, and the descriptor that says when it ended.
@@ -505,6 +512,35 @@ fn wait_report(child: i32, mut report_reader: PipeReader, path: &str) -> Result<
     }
 }
 
+fn fork_and_report(
+    path: &str,
+    words: &linux::Words,
+    names: &linux::Words,
+    report_reader: PipeReader,
+    report_writer: PipeWriter,
+    folder_file: std::fs::File,
+    ruleset: Option<OwnedFd>,
+    input: u32,
+    output: u32,
+    errors: u32,
+    terminal: Option<u32>,
+) -> Result<i32, String> {
+    let parent = std::process::id() as i32;
+    let report_fd = report_writer.as_raw_fd() as u32;
+    let folder_fd = folder_file.as_raw_fd() as u32;
+    let fence = ruleset.as_ref().map(|it| it.as_raw_fd() as u32);
+    let _ = linux::signal_as_usual(17);
+    let child_result = linux::start(|| {
+        run_child(&words, &names, report_fd, input, output, errors, folder_fd, parent, fence, terminal)
+    });
+    let child = match child_result {
+        Ok(child) => child,
+        Err(error) => return Err(format!("fork: {error}")),
+    };
+    drop(report_writer);
+    wait_report(child, report_reader, path)
+}
+
 /// Starts a program with its output and errors in `output`, giving its number or why it didn't start. The caller
 /// has to wait for it with `linux::wait`.
 pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
@@ -513,22 +549,56 @@ pub fn start(program: &Program, output: &PipeWriter) -> Result<i32, String> {
         Ok(file) => file,
         Err(error) => return Err(format!("open /dev/null: {error}")),
     };
-    let parent = std::process::id() as i32;
-    let report_fd = report_writer.as_raw_fd() as u32;
     let null_fd = null_file.as_raw_fd() as u32;
     let output_fd = output.as_raw_fd() as u32;
-    let folder_fd = folder_file.as_raw_fd() as u32;
-    let fence = ruleset.as_ref().map(|it| it.as_raw_fd() as u32);
-    let _ = linux::signal_as_usual(17);
-    let child_result = linux::start(|| {
-        run_child(&words, &names, report_fd, null_fd, output_fd, folder_fd, parent, fence, None)
-    });
-    let child = match child_result {
-        Ok(child) => child,
-        Err(error) => return Err(format!("fork: {error}")),
+    fork_and_report(
+        &path,
+        &words,
+        &names,
+        report_reader,
+        report_writer,
+        folder_file,
+        ruleset,
+        null_fd,
+        output_fd,
+        output_fd,
+        None,
+    )
+}
+
+/// Starts a program with these streams, which are descriptors of this process and stay open here, too. Gives its
+/// number, or why it didn't start. The caller has to wait for it with `linux::wait`.
+pub fn start_with(program: &Program, streams: &Streams) -> Result<i32, String> {
+    let (path, words, names, folder_file, report_reader, report_writer, ruleset) = prepare(program)?;
+    let input = match streams.input.try_clone_to_owned() {
+        Ok(descriptor) => descriptor,
+        Err(error) => return Err(format!("stream: {error}")),
     };
-    drop(report_writer);
-    wait_report(child, report_reader, &path)
+    let output = match streams.output.try_clone_to_owned() {
+        Ok(descriptor) => descriptor,
+        Err(error) => return Err(format!("stream: {error}")),
+    };
+    let errors = match streams.errors.try_clone_to_owned() {
+        Ok(descriptor) => descriptor,
+        Err(error) => return Err(format!("stream: {error}")),
+    };
+    let result = fork_and_report(
+        &path,
+        &words,
+        &names,
+        report_reader,
+        report_writer,
+        folder_file,
+        ruleset,
+        input.as_raw_fd() as u32,
+        output.as_raw_fd() as u32,
+        errors.as_raw_fd() as u32,
+        None,
+    );
+    drop(input);
+    drop(output);
+    drop(errors);
+    result
 }
 
 /// Starts a program in the terminal whose number `terminal` is, whose other end this process holds unlocked. The
@@ -548,22 +618,21 @@ pub fn start_in_terminal(program: &Program, terminal: u32) -> Result<Started, St
         Ok(file) => file,
         Err(error) => return Err(format!("terminal {terminal_path}: {error}")),
     };
-    let parent = std::process::id() as i32;
-    let report_fd = report_writer.as_raw_fd() as u32;
     let terminal_fd = terminal_file.as_raw_fd() as u32;
-    let folder_fd = folder_file.as_raw_fd() as u32;
-    let fence = ruleset.as_ref().map(|it| it.as_raw_fd() as u32);
-    let _ = linux::signal_as_usual(17);
-    let child_result = linux::start(|| {
-        run_child(&words, &names, report_fd, terminal_fd, terminal_fd, folder_fd, parent, fence, Some(terminal_fd))
-    });
+    let child = fork_and_report(
+        &path,
+        &words,
+        &names,
+        report_reader,
+        report_writer,
+        folder_file,
+        ruleset,
+        terminal_fd,
+        terminal_fd,
+        terminal_fd,
+        Some(terminal_fd),
+    )?;
     drop(terminal_file);
-    let child = match child_result {
-        Ok(child) => child,
-        Err(error) => return Err(format!("fork: {error}")),
-    };
-    drop(report_writer);
-    let child = wait_report(child, report_reader, &path)?;
     watched(child).map(|end| Started { number: child, end })
 }
 
@@ -657,6 +726,7 @@ fn run_child(
     report: u32,
     input: u32,
     output: u32,
+    errors: u32,
     folder: u32,
     parent: i32,
     ruleset: Option<u32>,
@@ -682,7 +752,7 @@ fn run_child(
         failure_of(std::os::linux::fchdir(folder)),
         failure_of(unsafe { std::os::linux::dup2(input, 0) }),
         failure_of(unsafe { std::os::linux::dup2(output, 1) }),
-        failure_of(unsafe { std::os::linux::dup2(output, 2) }),
+        failure_of(unsafe { std::os::linux::dup2(errors, 2) }),
         failure_of(std::os::linux::close_range_cloexec(3, 0xffff_ffff, 4)),
         fence_first,
         fence_second,

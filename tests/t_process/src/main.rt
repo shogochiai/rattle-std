@@ -2,7 +2,8 @@
 #![dialect(Rust)]
 
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 
 use linux::End;
@@ -15,6 +16,8 @@ fn main() {
     the_names_are_the_programs_only_names();
     bad_programs_are_refused();
     the_surroundings_of_the_program();
+    a_program_has_the_streams_that_it_is_given();
+    streams_do_not_take_each_others_places();
     a_program_ends_when_its_thread_ends();
     a_started_program_has_its_number_and_group();
     a_program_that_ends_with_127_is_started();
@@ -399,6 +402,122 @@ fn the_surroundings_of_the_program() {
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
 
+fn a_program_has_the_streams_that_it_is_given() {
+    let folder = temp_folder("streams");
+    let (one_end, mut other_end) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (mut errors_reader, mut errors_writer) = std::io::pipe().unwrap();
+    let prog = program(
+        &["/bin/sh", "-c", "read line; printf 'answer:%s\\n' \"$line\"; cat; echo problem >&2; ls /proc/$$/fd"],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+    );
+    let streams = process::Streams {
+        input: one_end.as_fd(),
+        output: one_end.as_fd(),
+        errors: errors_writer.as_fd(),
+    };
+    let child = process::start_with(&prog, &streams).unwrap();
+    drop(streams);
+    drop(one_end);
+    other_end.write_all(b"first\n").unwrap();
+    other_end.shutdown(Shutdown::Write).unwrap();
+    let mut output = Vec::new();
+    other_end.read_to_end(&mut output).unwrap();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text == "answer:first\n0\n1\n2\n");
+    assert!(linux::wait(child).unwrap().end == End::Exited(0));
+    drop(other_end);
+    errors_writer.write_all(b"after\n").unwrap();
+    drop(errors_writer);
+    let mut errors = Vec::new();
+    errors_reader.read_to_end(&mut errors).unwrap();
+    let error_text = String::from_utf8(errors).unwrap();
+    assert!(error_text == "problem\nafter\n");
+
+    let null_file = std::fs::OpenOptions::new().read(true).open("/dev/null").unwrap();
+    let (mut missing_reader, missing_writer) = std::io::pipe().unwrap();
+    let missing = format!("{folder}/no-such-stream-program");
+    let missing_prog = program(&[missing.as_str()], &folder, &[]);
+    let missing_streams = process::Streams {
+        input: null_file.as_fd(),
+        output: missing_writer.as_fd(),
+        errors: missing_writer.as_fd(),
+    };
+    let missing_error = process::start_with(&missing_prog, &missing_streams).err().unwrap();
+    assert!(missing_error.contains(missing.as_str()));
+    drop(missing_streams);
+    drop(missing_writer);
+    let mut missing_output = Vec::new();
+    missing_reader.read_to_end(&mut missing_output).unwrap();
+    assert!(missing_output.is_empty());
+    drop(missing_reader);
+    let (unfound_reader, unfound_writer) = std::io::pipe().unwrap();
+    let unfound = "rattle-no-such-stream-program";
+    let unfound_prog = program(&[unfound], &folder, &["PATH=/bin:/usr/bin"]);
+    let unfound_streams = process::Streams {
+        input: null_file.as_fd(),
+        output: unfound_writer.as_fd(),
+        errors: unfound_writer.as_fd(),
+    };
+    let unfound_error = process::start_with(&unfound_prog, &unfound_streams).err().unwrap();
+    assert!(unfound_error.contains(unfound));
+    drop(unfound_streams);
+    drop(unfound_writer);
+    drop(unfound_reader);
+    drop(null_file);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn streams_do_not_take_each_others_places() {
+    let folder = temp_folder("streamsorder");
+    let saved_output = std::os::linux::fcntl_dupfd_cloexec(1, 1030, 3);
+    assert!(saved_output >= 3);
+    let saved_errors = std::os::linux::fcntl_dupfd_cloexec(2, 1030, 3);
+    assert!(saved_errors >= 3);
+    let (mut output_reader, output_writer) = std::io::pipe().unwrap();
+    let (mut errors_reader, errors_writer) = std::io::pipe().unwrap();
+    let output_fd = output_writer.as_raw_fd();
+    let errors_fd = errors_writer.as_raw_fd();
+    unsafe {
+        std::os::linux::dup2(output_fd as u32, 1);
+        std::os::linux::dup2(errors_fd as u32, 2);
+    }
+    let null_file = std::fs::OpenOptions::new().read(true).open("/dev/null").unwrap();
+    let own_stdout = std::io::stdout();
+    let own_stderr = std::io::stderr();
+    let streams = process::Streams {
+        input: null_file.as_fd(),
+        output: own_stderr.as_fd(),
+        errors: own_stdout.as_fd(),
+    };
+    let prog = program(
+        &["/bin/sh", "-c", "echo to_stdout; echo to_stderr >&2"],
+        &folder,
+        &[],
+    );
+    let child = process::start_with(&prog, &streams).unwrap();
+    drop(streams);
+    unsafe {
+        std::os::linux::dup2(saved_output as u32, 1);
+        std::os::linux::dup2(saved_errors as u32, 2);
+        std::os::linux::close(saved_output as u32);
+        std::os::linux::close(saved_errors as u32);
+    }
+    drop(output_writer);
+    drop(errors_writer);
+    let mut output_bytes = Vec::new();
+    output_reader.read_to_end(&mut output_bytes).unwrap();
+    let mut errors_bytes = Vec::new();
+    errors_reader.read_to_end(&mut errors_bytes).unwrap();
+    assert!(String::from_utf8(output_bytes).unwrap() == "to_stderr\n");
+    assert!(String::from_utf8(errors_bytes).unwrap() == "to_stdout\n");
+    assert!(linux::wait(child).unwrap().end == End::Exited(0));
+    drop(null_file);
+    drop(output_reader);
+    drop(errors_reader);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
 fn a_program_ends_when_its_thread_ends() {
     let folder = temp_folder("threadend");
     let (mut reader, writer) = std::io::pipe().unwrap();
@@ -410,6 +529,44 @@ fn a_program_ends_when_its_thread_ends() {
             &["PATH=/bin:/usr/bin"],
         );
         let child = process::start(&prog, &writer).unwrap();
+        drop(writer);
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            let count = reader.read(&mut byte).unwrap();
+            if count == 0 {
+                break;
+            }
+            line.push(byte[0]);
+            if byte[0] == b'\n' {
+                break;
+            }
+        }
+        let text = String::from_utf8(line).unwrap();
+        let grandchild = text.trim().parse::<i32>().unwrap();
+        (child, grandchild)
+    });
+    let (child, grandchild) = thread.join().unwrap();
+    assert!(linux::wait(child).unwrap().end == End::Killed(9));
+    assert!(linux::kill(grandchild, 0) == 0);
+    assert!(linux::kill(grandchild, 9) == 0);
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let thread_folder = folder.clone();
+    let thread = std::thread::spawn(move || {
+        let null_file = std::fs::OpenOptions::new().read(true).open("/dev/null").unwrap();
+        let prog = program(
+            &["/bin/sh", "-c", "sleep 1000 & echo $!; wait"],
+            &thread_folder,
+            &["PATH=/bin:/usr/bin"],
+        );
+        let streams = process::Streams {
+            input: null_file.as_fd(),
+            output: writer.as_fd(),
+            errors: writer.as_fd(),
+        };
+        let child = process::start_with(&prog, &streams).unwrap();
+        drop(streams);
         drop(writer);
         let mut line = Vec::new();
         let mut byte = [0u8; 1];
@@ -763,6 +920,38 @@ fn descriptors_run_out_with_emfile() {
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).unwrap();
     assert!(bytes.is_empty());
+
+    let stream_null = std::fs::OpenOptions::new().read(true).open("/dev/null").unwrap();
+    let (mut stream_reader, stream_writer) = std::io::pipe().unwrap();
+    let stream_prog = program(&["/bin/sh", "-c", "exit 0"], &folder, &[]);
+    let streams = process::Streams {
+        input: stream_null.as_fd(),
+        output: stream_writer.as_fd(),
+        errors: stream_writer.as_fd(),
+    };
+    let mut files = exhaust_descriptors();
+    for _ in 0..3 {
+        drop(files.pop().unwrap());
+    }
+    let input_error = process::start_with(&stream_prog, &streams).unwrap_err();
+    assert!(input_error.starts_with("stream: "));
+    assert!(input_error.contains("24"));
+    drop(files.pop().unwrap());
+    let output_error = process::start_with(&stream_prog, &streams).unwrap_err();
+    assert!(output_error.starts_with("stream: "));
+    assert!(output_error.contains("24"));
+    drop(files.pop().unwrap());
+    let errors_error = process::start_with(&stream_prog, &streams).unwrap_err();
+    assert!(errors_error.starts_with("stream: "));
+    assert!(errors_error.contains("24"));
+    drop(files);
+    drop(streams);
+    drop(stream_writer);
+    let mut stream_bytes = Vec::new();
+    stream_reader.read_to_end(&mut stream_bytes).unwrap();
+    assert!(stream_bytes.is_empty());
+    drop(stream_null);
+    drop(stream_reader);
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
 
