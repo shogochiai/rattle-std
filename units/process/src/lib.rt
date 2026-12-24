@@ -319,11 +319,11 @@ pub fn run_whole<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted:
         std::iter::repeat_with(|| {
             hit_children(child);
             std::thread::sleep(std::time::Duration::from_millis(1));
-            linux::look(child).ok().flatten()
+            linux::look(child).transpose()
         })
         .flatten()
         .next()
-        .ok_or(10)
+        .unwrap_or(Err(10))
     });
     end_children();
     ended
@@ -761,11 +761,13 @@ fn failure_message(report: &[u8], path: &str) -> Option<String> {
 }
 
 fn make_signals_usual() -> i32 {
-    let answers: Vec<i32> = (1..=64u32)
+    // This runs in the new process, between the copy and the program, where nothing may be allocated:
+    // another thread may have been in the allocator at the moment of the copy, as `linux::start` says.
+    (1..=64u32)
         .filter(|signal| *signal != 9 && *signal != 19)
         .map(linux::signal_as_usual)
-        .collect();
-    first_failure(&answers).unwrap_or((0, 0)).1
+        .find(|answer| *answer != 0)
+        .unwrap_or(0)
 }
 
 fn run_child(
@@ -823,21 +825,22 @@ pub fn end_children() {
     }
 }
 
-/// One look at this process's children. It takes the ends that are there, as `take_ends(but)` does, sends the signal 9 to
-/// every child that is left, and waits for none of them. It says whether it has reached one, or whether Linux had no room
-/// for now to look for them.
+/// One look at this process's children. It sends the signal 9 to every child whose end it hasn't taken, also the one
+/// with number `but`, takes the ends that are there but not that of `but`, as `take_ends(but)` does, and waits for none
+/// of them. It says whether it has reached one, or whether Linux had no room for now to look for them.
 pub fn hit_children(but: i32) -> bool {
     let Some(children) = find_children() else {
         return true;
     };
-    children
-        .into_iter()
-        .filter(|child| *child != but)
-        .fold(false, |reached, child| {
+    children.into_iter().fold(false, |reached, child| {
+        if child == but {
+            reached | (linux::kill(child, 9) == 0)
+        } else {
             let ended = linux::look(child).ok().flatten().is_some();
             let killed = if ended { false } else { linux::kill(child, 9) == 0 };
             reached | ended | killed
-        })
+        }
+    })
 }
 
 /// The numbers in one list of children, from what reading it gave, or nothing if Linux has no room for now to read it.

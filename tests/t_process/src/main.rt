@@ -69,6 +69,8 @@ fn main() {
     it_comes_back_after_two_looks_in_vain();
     ends_are_taken_but_for_one();
     every_child_is_hit_and_none_waited_for();
+    what_another_thread_has_started_is_hit_too();
+    run_whole_says_that_its_end_was_taken();
     children_are_looked_for_until_there_is_room();
     what_a_list_of_children_says();
     what_the_caller_ignores_is_usual_in_the_program();
@@ -2765,6 +2767,79 @@ fn every_child_is_hit_and_none_waited_for() {
     assert!(sleep_ended.unwrap().end == End::Killed(9));
     assert!(linux::look(shell).unwrap().unwrap().end == End::Exited(4));
     assert!(!process::hit_children(shell));
+
+    let (last_reader, last_writer) = std::io::pipe().unwrap();
+    let last_prog = program(&["/bin/sleep", "1000"], &folder, &["PATH=/bin:/usr/bin"]);
+    let last = process::start(&last_prog, &last_writer).unwrap();
+    drop(last_writer);
+    drop(last_reader);
+    assert!(process::hit_children(last));
+    let last_end = linux::open_process(last).unwrap();
+    let (ended, _) = linux::ready(last_end.as_raw_fd(), -1, 60_000);
+    assert!(ended);
+    assert!(linux::look(last).unwrap().unwrap().end == End::Killed(9));
+
+    let (gone_reader, gone_writer) = std::io::pipe().unwrap();
+    let gone_prog = program(&["/bin/sh", "-c", "exit 6"], &folder, &["PATH=/bin:/usr/bin"]);
+    let gone = process::start(&gone_prog, &gone_writer).unwrap();
+    drop(gone_writer);
+    drop(gone_reader);
+    let gone_end = linux::open_process(gone).unwrap();
+    let (ended, _) = linux::ready(gone_end.as_raw_fd(), -1, 60_000);
+    assert!(ended);
+    drop(gone_end);
+    let (other_reader, other_writer) = std::io::pipe().unwrap();
+    let other_prog = program(&["/bin/sleep", "1000"], &folder, &["PATH=/bin:/usr/bin"]);
+    let other = process::start(&other_prog, &other_writer).unwrap();
+    drop(other_writer);
+    drop(other_reader);
+    assert!(process::hit_children(other));
+    assert!(linux::look(gone).err() == Some(10));
+    let mut waited = 0usize;
+    let mut other_end = linux::look(other).unwrap();
+    while other_end.is_none() && waited < 6000 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited = waited.saturating_add(1);
+        other_end = linux::look(other).unwrap();
+    }
+    assert!(other_end.unwrap().end == End::Killed(9));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn what_another_thread_has_started_is_hit_too() {
+    let folder = temp_folder("otherthread");
+    let (number_sender, number_receiver) = std::sync::mpsc::channel();
+    let (done_sender, done_receiver) = std::sync::mpsc::channel();
+    let thread_folder = folder.clone();
+    let thread = std::thread::spawn(move || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let prog = program(&["/bin/sleep", "1000"], &thread_folder, &["PATH=/bin:/usr/bin"]);
+        let child = process::start(&prog, &writer).unwrap();
+        drop(writer);
+        drop(reader);
+        number_sender.send(child).unwrap();
+        done_receiver.recv().unwrap();
+    });
+    let number = number_receiver.recv().unwrap();
+    assert!(process::hit_children(0));
+    let end = linux::open_process(number).unwrap();
+    let (ended, _) = linux::ready(end.as_raw_fd(), -1, 60_000);
+    assert!(ended);
+    process::take_ends(0);
+    assert!(linux::look(number).err() == Some(10));
+    done_sender.send(()).unwrap();
+    thread.join().unwrap();
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn run_whole_says_that_its_end_was_taken() {
+    let folder = temp_folder("runwhole-taken");
+    let prog = program(&["/bin/sleep", "1000"], &folder, &["PATH=/bin:/usr/bin"]);
+    let result = process::run_whole(&prog, &Limits { millis: 60_000, bytes: 100 }, || {
+        process::end_children();
+        false
+    });
+    assert!(result.err() == Some("wait: 10".to_string()));
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
 
@@ -2775,6 +2850,13 @@ fn children_are_looked_for_until_there_is_room() {
     let child = process::start(&prog, &writer).unwrap();
     drop(writer);
     drop(reader);
+
+    let mut files = exhaust_descriptors();
+    assert!(process::hit_children(0));
+    drop(files.pop().unwrap());
+    assert!(process::hit_children(0));
+    drop(files);
+    assert!(linux::look(child).unwrap().is_none());
 
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let thread_ready = ready.clone();
@@ -2811,7 +2893,7 @@ fn what_the_caller_ignores_is_usual_in_the_program() {
     let program_path = std::env::current_exe().unwrap();
     let program_text = program_path.to_string_lossy().to_string();
     let command = format!(
-        "trap '' HUP INT QUIT ILL TRAP ABRT BUS FPE USR1 SEGV USR2 PIPE ALRM TERM TSTP TTIN TTOU; exec {program_text} signals"
+        "trap '' HUP INT QUIT ILL TRAP ABRT BUS FPE USR1 SEGV USR2 PIPE ALRM TERM TSTP TTIN TTOU 64; exec {program_text} signals"
     );
     let (_, output) = start_text(
         &["/bin/sh", "-c", command.as_str()],

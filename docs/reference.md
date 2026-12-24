@@ -215,7 +215,7 @@ A process can end all that it has started
 
 After `linux::adopt_orphans` a process that a program leaves running is a child of this one, also if it has a session of its own. `end_children` ends it, and what it has started itself. Without a child it does nothing. `hit_children` is one look of it: it sends the signal 9 to every child and waits for none, takes the ends that are there but for that of the child with the given number, and says whether it has reached a child. If Linux has no room for now to look, it says so, too, and `end_children` looks again until it has.
 
-Shown for the inputs of its tests: t_process::what_a_program_leaves_behind_is_ended, t_process::every_child_is_hit_and_none_waited_for, t_process::children_are_looked_for_until_there_is_room, t_process::what_a_list_of_children_says
+Shown for the inputs of its tests: t_process::what_a_program_leaves_behind_is_ended, t_process::every_child_is_hit_and_none_waited_for, t_process::children_are_looked_for_until_there_is_room, t_process::what_a_list_of_children_says, t_process::what_another_thread_has_started_is_hit_too
 
 ### REQ_PROCESS_MARKED
 
@@ -237,9 +237,9 @@ Shown for the inputs of its tests: t_process::ends_are_taken_but_for_one
 
 A program is run with all that it has started
 
-`run_whole` runs a program and gives its end and its output as `run` does. When it returns, nothing that the program has started goes on, also not a process with a session of its own, and not what that one has started itself. This holds if the program has ended by itself, if its time was up, and if `is_wanted` said no. The calling process needn't have called `adopt_orphans` before. A process that the program has left behind, and that ends while the program goes on, is gone from /proc while the program still runs, and the program's own end is given nevertheless. If the program can't be started, the error is the same as that of `run`.
+`run_whole` runs a program and gives its end and its output as `run` does. When it returns, nothing that the program has started goes on, also not a process with a session of its own, and not what that one has started itself. This holds if the program has ended by itself, if its time was up, and if `is_wanted` said no. The calling process needn't have called `adopt_orphans` before. A process that the program has left behind, and that ends while the program goes on, is gone from /proc while the program still runs, and the program's own end is given nevertheless. If the program can't be started, the error is the same as that of `run`. If somebody else has taken the program's end, as `is_wanted` can with `end_children`, the error is `wait: 10`.
 
-Shown for the inputs of its tests: t_process::a_program_is_run_with_all_that_it_starts, t_process::what_ends_before_the_program_is_gone_from_proc, t_process::a_new_process_runs_a_program_with_all_that_it_starts, t_process::whole_program_mode
+Shown for the inputs of its tests: t_process::a_program_is_run_with_all_that_it_starts, t_process::what_ends_before_the_program_is_gone_from_proc, t_process::a_new_process_runs_a_program_with_all_that_it_starts, t_process::whole_program_mode, t_process::run_whole_says_that_its_end_was_taken
 
 ### REQ_PROCESS_PARENT
 
