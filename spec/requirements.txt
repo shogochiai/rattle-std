@@ -312,8 +312,8 @@ tests: t_process::what_a_program_leaves_behind_is_ended
 
 [REQ_PROCESS_MARKED]
 title: What has a mark in its environment can be ended
-text: `end_marked` ends every process that has the given NAME=VALUE in its environment, also one with a session of its own whose parent has ended. A process with another value goes on, also if the given one is the beginning of that, and so does one whose name only ends like the given one. The calling process goes on, too, though it has the same NAME=VALUE. If Linux has no room for now to open or read something, it looks again until it has.
-tests: t_process::what_has_a_mark_is_ended, t_process::marked_program_mode, t_process::marks_are_looked_for_until_there_is_room
+text: `end_marked` ends every process that has the given NAME=VALUE in its environment, also one with a session of its own whose parent has ended. A process with another value goes on, also if the given one is the beginning of that, and so does one whose name only ends like the given one. The calling process goes on, too, though it has the same NAME=VALUE. If Linux has no room for now to open or read something, it looks again until it has. It comes back once it has looked twice in a row and found none.
+tests: t_process::what_has_a_mark_is_ended, t_process::marked_program_mode, t_process::marks_are_looked_for_until_there_is_room, t_process::one_look_says_what_it_has_found, t_process::it_comes_back_after_two_looks_in_vain
 
 [REQ_PROCESS_TAKE_ENDS]
 title: The ends of children that nobody waits for

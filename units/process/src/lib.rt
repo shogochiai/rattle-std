@@ -852,9 +852,9 @@ fn look_at_number(number: i32, own: i32, name: &str) -> bool {
     }
 }
 
-/// One look through /proc for a process whose environment has exactly `name`. It ends what it finds and says
-/// whether it found anything, or whether Linux had no room to look at something.
-fn look_marked(name: &str, own: i32) -> bool {
+/// One look through /proc. It ends every process that has this NAME=VALUE in its environment, but for the one with the
+/// number `own`, and says whether it has found one, or whether Linux had no room to look at something.
+pub fn look_marked(name: &str, own: i32) -> bool {
     let mut found = false;
     match std::fs::read_dir("/proc") {
         Ok(all) => {
@@ -871,21 +871,27 @@ fn look_marked(name: &str, own: i32) -> bool {
     found
 }
 
+/// Calls `look` again and again, with 10 ms between two calls, and comes back once it has said false twice in a row.
+pub fn until_twice_false<F: FnMut() -> bool>(look: F) {
+    let mut look = look;
+    let mut previous = look();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let current = look();
+        if !current && !previous {
+            return;
+        }
+        previous = current;
+    }
+}
+
 /// Ends every process that has this NAME=VALUE in its environment with the signal 9, whoever has started it, and
 /// comes back when it has looked twice in a row and found none. Twice, since nobody can read a process's
 /// environment for a moment while it becomes another program. This process itself is left out, and so is one
 /// whose environment it may not read.
 pub fn end_marked(name: &str) {
     let own = std::os::linux::getpid() as i32;
-    let mut last_empty = !look_marked(name, own);
-    loop {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        let found = look_marked(name, own);
-        if !found && last_empty {
-            break;
-        }
-        last_empty = !found;
-    }
+    until_twice_false(|| look_marked(name, own));
 }
 
 /// The numbers of this process's children.

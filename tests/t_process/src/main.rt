@@ -64,6 +64,8 @@ fn main() {
     a_new_process_runs_a_program_with_all_that_it_starts();
     what_has_a_mark_is_ended();
     marks_are_looked_for_until_there_is_room();
+    one_look_says_what_it_has_found();
+    it_comes_back_after_two_looks_in_vain();
     ends_are_taken_but_for_one();
 }
 
@@ -2586,6 +2588,44 @@ fn marks_are_looked_for_until_there_is_room() {
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
 
+fn one_look_says_what_it_has_found() {
+    let folder = temp_folder("onelook");
+    let own = std::process::id() as i32;
+    let mark = format!("RATTLE_TEST_MARK={own}-one_look_says_what_it_has_found");
+    let (reader, writer) = std::io::pipe().unwrap();
+    let prog = program(
+        &["/bin/sleep", "1000"],
+        &folder,
+        &["PATH=/bin:/usr/bin", mark.as_str()],
+    );
+    let child = process::start(&prog, &writer).unwrap();
+    drop(writer);
+    drop(reader);
+    assert!(process::look_marked(mark.as_str(), own));
+    let mut waited = 0usize;
+    let mut ended = linux::look(child).unwrap();
+    while ended.is_none() && waited < 6000 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited = waited.saturating_add(1);
+        ended = linux::look(child).unwrap();
+    }
+    assert!(ended.is_some());
+    assert!(ended.unwrap().end == End::Killed(9));
+    assert!(!process::look_marked(mark.as_str(), own));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn it_comes_back_after_two_looks_in_vain() {
+    let answers = [true, false, true, true, false, false, true];
+    let mut taken = 0usize;
+    process::until_twice_false(|| {
+        let answer = answers.get(taken).copied().unwrap_or(false);
+        taken = taken.saturating_add(1);
+        answer
+    });
+    assert!(taken == 6);
+}
+
 fn ends_are_taken_but_for_one() {
     let folder = temp_folder("takeends");
     let (a_reader, a_writer) = std::io::pipe().unwrap();
@@ -2600,6 +2640,12 @@ fn ends_are_taken_but_for_one() {
     drop(b_writer);
     drop(b_reader);
 
+    let (d_reader, d_writer) = std::io::pipe().unwrap();
+    let d_prog = program(&["/bin/sh", "-c", "exit 5"], &folder, &["PATH=/bin:/usr/bin"]);
+    let d_child = process::start(&d_prog, &d_writer).unwrap();
+    drop(d_writer);
+    drop(d_reader);
+
     let (c_reader, c_writer) = std::io::pipe().unwrap();
     let c_prog = program(&["/bin/sleep", "1000"], &folder, &["PATH=/bin:/usr/bin"]);
     let c_child = process::start(&c_prog, &c_writer).unwrap();
@@ -2609,31 +2655,37 @@ fn ends_are_taken_but_for_one() {
     let a_path = format!("/proc/{a_child}");
     let b_path = format!("/proc/{b_child}");
     let c_path = format!("/proc/{c_child}");
+    let d_path = format!("/proc/{d_child}");
     let mut waited = 0usize;
-    let mut both_zombies = false;
-    while !both_zombies && waited < 6000 {
+    let mut all_zombies = false;
+    while !all_zombies && waited < 6000 {
         let a_done = std::fs::read_to_string(format!("{a_path}/stat"))
             .map(|stat| stat.contains(") Z "))
             .unwrap_or(false);
         let b_done = std::fs::read_to_string(format!("{b_path}/stat"))
             .map(|stat| stat.contains(") Z "))
             .unwrap_or(false);
-        both_zombies = a_done && b_done;
-        if !both_zombies {
+        let d_done = std::fs::read_to_string(format!("{d_path}/stat"))
+            .map(|stat| stat.contains(") Z "))
+            .unwrap_or(false);
+        all_zombies = a_done && b_done && d_done;
+        if !all_zombies {
             std::thread::sleep(std::time::Duration::from_millis(10));
             waited = waited.saturating_add(1);
         }
     }
-    assert!(both_zombies);
+    assert!(all_zombies);
     assert!(std::fs::metadata(a_path.as_str()).is_ok());
     assert!(std::fs::metadata(b_path.as_str()).is_ok());
+    assert!(std::fs::metadata(d_path.as_str()).is_ok());
 
-    process::take_ends(a_child);
-    assert!(std::fs::metadata(b_path.as_str()).is_err());
-    assert!(std::fs::metadata(a_path.as_str()).is_ok());
-    assert!(linux::wait(b_child).err() == Some(10));
-    assert!(linux::wait(a_child).unwrap().end == End::Exited(3));
+    process::take_ends(b_child);
     assert!(std::fs::metadata(a_path.as_str()).is_err());
+    assert!(std::fs::metadata(d_path.as_str()).is_err());
+    assert!(std::fs::metadata(b_path.as_str()).is_ok());
+    assert!(linux::wait(b_child).unwrap().end == End::Exited(4));
+    assert!(linux::wait(a_child).err() == Some(10));
+    assert!(linux::wait(d_child).err() == Some(10));
 
     assert!(std::fs::metadata(c_path.as_str()).is_ok());
     assert!(linux::look(c_child).unwrap().is_none());
