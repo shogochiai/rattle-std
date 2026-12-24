@@ -171,12 +171,23 @@ impl Stream {
         }
         let available = self.rate.saturating_sub(self.position);
         let count = out.len().min(available);
-        let (head, tail) = out.split_at_mut(count);
+        let (head, mut rest) = out.split_at_mut(count);
         head.iter_mut().zip(self.block.iter().skip(self.position)).for_each(
             |(destination, byte)| *destination = *byte,
         );
         self.position = self.position.saturating_add(count);
-        self.fill(tail);
+        while !rest.is_empty() {
+            permute(&mut self.state);
+            write_block(&self.state, &mut self.block);
+            self.position = 0;
+            let count = rest.len().min(self.rate);
+            let (head, tail) = rest.split_at_mut(count);
+            head.iter_mut().zip(self.block.iter()).for_each(
+                |(destination, byte)| *destination = *byte,
+            );
+            self.position = count;
+            rest = tail;
+        }
     }
 
     /// Gives the next `count` bytes of this stream.

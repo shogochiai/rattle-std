@@ -261,9 +261,9 @@ Shown for the inputs of its tests: t_shake::shake256_standard, t_shake::all_leng
 
 Parts and portions of a stream
 
-For both `shake128` and `shake256`, the input is all parts one behind the other: 300 bytes 0, 1, 2 and so on each modulo 251 as one part, as 300 parts of one byte and with empty parts between them give the same stream. The first 1000 bytes of a stream taken in portions of 0, 1, 2, 3 and so on bytes are the same as 1000 bytes in one `take`, and `fill` and `take` in turns go through the same stream as one `take` of 1000 bytes. The same holds for any parts and any portions.
+For both `shake128` and `shake256`, the input is all parts one behind the other: 300 bytes 0, 1, 2 and so on each modulo 251 as one part, as 300 parts of one byte and with empty parts between them give the same stream. The first 1000 bytes of a stream taken in portions of 0, 1, 2, 3 and so on bytes are the same as 1000 bytes in one `take`, and `fill` and `take` in turns go through the same stream as one `take` of 1000 bytes. The same holds for any parts and any portions. 1,000,000 bytes of SHAKE128 and of SHAKE256 of nothing, each taken at once in a thread with a stack of 262,144 bytes, are the right ones: the first 32 bytes of SHAKE256 of them are a8f8069d4198becc5aeee72319272132efb475c34535bedd8acebd34c72d58c2 and b1ec6ece74d0cb4005a936fc0e868ae2d5ba0a180274d2e8353b7da7e1fdb963.
 
-Shown for the inputs of its tests: t_shake::parts_make_no_difference, t_shake::portions_make_no_difference, t_shake::any_parts_and_any_portions
+Shown for the inputs of its tests: t_shake::parts_make_no_difference, t_shake::portions_make_no_difference, t_shake::any_parts_and_any_portions, t_shake::a_long_output_needs_little_stack
 
 ### REQ_MLDSA_KEY
 

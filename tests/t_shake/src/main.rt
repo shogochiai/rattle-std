@@ -8,6 +8,7 @@ fn main() {
     parts_make_no_difference();
     portions_make_no_difference();
     any_parts_and_any_portions();
+    a_long_output_needs_little_stack();
 }
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -316,4 +317,31 @@ fn any_parts_and_any_portions() {
             assert!(original_bytes256 != changed_bytes256, "seed {} shake256 change", seed);
         }
     }
+}
+
+fn a_long_output_needs_little_stack() {
+    let thread = std::thread::Builder::new()
+        .stack_size(262_144)
+        .spawn(|| {
+            let empty: [&[u8]; 0] = [];
+            let mut stream128 = shake::shake128(&empty);
+            let output128 = stream128.take(1_000_000);
+            let parts128: [&[u8]; 1] = [output128.as_slice()];
+            let mut digest128 = shake::shake256(&parts128);
+            assert!(
+                hex_of(&digest128.take(32))
+                    == "a8f8069d4198becc5aeee72319272132efb475c34535bedd8acebd34c72d58c2"
+            );
+
+            let mut stream256 = shake::shake256(&empty);
+            let output256 = stream256.take(1_000_000);
+            let parts256: [&[u8]; 1] = [output256.as_slice()];
+            let mut digest256 = shake::shake256(&parts256);
+            assert!(
+                hex_of(&digest256.take(32))
+                    == "b1ec6ece74d0cb4005a936fc0e868ae2d5ba0a180274d2e8353b7da7e1fdb963"
+            );
+        })
+        .unwrap();
+    thread.join().unwrap();
 }
