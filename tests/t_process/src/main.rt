@@ -1084,7 +1084,7 @@ fn closed_output_waits_for_the_end() {
     assert!(ended.end == ProcessEnd::Exited(0));
     assert!(ended.millis >= 900);
     assert!(count >= 2);
-    assert!(count < 100);
+    assert!(count as u64 <= ended.millis / 50 + 3);
     assert!(last_time >= 800);
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }

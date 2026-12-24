@@ -171,8 +171,8 @@ text: `run` gives `Exited(code)`, `Killed(signal)`, `TimeUp` or `Unwanted`, coun
   `go`, gives `Unwanted`, empty output, `is_cut` false, was asked at least once, the started file
   exists, the number is over 1 and `linux::look` of it gives 10, and after the test writes `go` and
   waits 400 ms both the marker and the survivor are absent. A shell that closes its output and sleeps
-  a second ends `Exited(0)` with `millis` at least 900 and was asked at least 2 and fewer than 100
-  times, the last ask at least 800 ms after the run began. An end that is seen counts first:
+  a second ends `Exited(0)` with `millis` at least 900 and was asked at least 2 times and at most
+  `millis / 50 + 3` times, the last ask at least 800 ms after the run began. An end that is seen counts first:
   `run_started` on a child already exited with code 5 and limits of 0 ms gives `Exited(5)` with empty
   output. `next_wait(limit, elapsed)` is at most 50 ms: it gives 50 for (1000, 0) and (50, 0), 30 for
   (30, 0), 20 for (1000, 980), 0 for (1000, 2000) and 0 for (0, 0). `stop_of(ended, elapsed, limit,
