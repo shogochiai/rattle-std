@@ -422,12 +422,23 @@ fn a_group_dies_together() {
 }
 
 fn the_dangerous_numbers_are_refused() {
+    let ended_child = linux::start(|| {
+        std::os::linux::exit_group(3);
+    }).unwrap();
+    let watcher = std::os::linux::pidfd_open(ended_child as u32, 0);
+    assert!(watcher >= 0);
+    assert!(linux::ready(watcher as i32, -1, 60000) == (true, false));
+    unsafe {
+        std::os::linux::close(watcher as u32);
+    }
     for child in [-2i32, -1, 0, 1] {
         assert!(linux::kill(child, 9) == 22);
         assert!(linux::kill_group(child, 9) == 22);
         assert!(linux::wait(child).err() == Some(22));
         assert!(linux::look(child).err() == Some(22));
     }
+    let ended = linux::look(ended_child).unwrap().unwrap();
+    assert!(ended.end == End::Exited(3));
 }
 
 fn a_signal_ends_by_default() {

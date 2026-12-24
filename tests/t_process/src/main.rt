@@ -18,6 +18,7 @@ fn main() {
     the_surroundings_of_the_program();
     a_program_has_the_streams_that_it_is_given();
     streams_do_not_take_each_others_places();
+    a_program_with_streams_is_kept_to_its_fence();
     a_program_ends_when_its_thread_ends();
     a_started_program_has_its_number_and_group();
     a_program_that_ends_with_127_is_started();
@@ -515,6 +516,44 @@ fn streams_do_not_take_each_others_places() {
     drop(null_file);
     drop(output_reader);
     drop(errors_reader);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn a_program_with_streams_is_kept_to_its_fence() {
+    let folder = temp_folder("streams-fence");
+    let reads_dir = format!("{folder}/reads");
+    let secret_dir = format!("{folder}/secret");
+    std::fs::create_dir_all(reads_dir.as_str()).unwrap();
+    std::fs::create_dir_all(secret_dir.as_str()).unwrap();
+    let data = format!("{reads_dir}/data");
+    let secret = format!("{secret_dir}/secret");
+    write_file(&data, "readable\n", 0o644);
+    write_file(&secret, "hidden\n", 0o644);
+    let command = format!("cat {data}; if cat {secret} 2>/dev/null; then echo secret_read; else echo secret_denied; fi");
+    let prog = fenced_program(
+        &["/bin/sh", "-c", command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin"],
+        &[reads_dir.as_str()],
+        &[],
+    );
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let null_file = std::fs::OpenOptions::new().read(true).open("/dev/null").unwrap();
+    let streams = process::Streams {
+        input: null_file.as_fd(),
+        output: writer.as_fd(),
+        errors: writer.as_fd(),
+    };
+    let child = process::start_with(&prog, &streams).unwrap();
+    drop(streams);
+    drop(writer);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text == "readable\nsecret_denied\n");
+    assert!(linux::wait(child).unwrap().end == End::Exited(0));
+    drop(null_file);
+    drop(reader);
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
 
