@@ -57,6 +57,8 @@ fn main() {
     fence_rights_and_kernel_negotiation();
     a_parent_is_found_behind_any_name();
     what_a_program_leaves_behind_is_ended();
+    a_program_is_run_with_all_that_it_starts();
+    what_ends_before_the_program_is_gone_from_proc();
 }
 
 fn program(words: &[&str], folder: &str, names: &[&str]) -> Program {
@@ -2180,5 +2182,112 @@ fn what_a_program_leaves_behind_is_ended() {
     assert!(process::parent_in(&stat) == Some(std::process::id() as i32));
     process::end_children();
     assert!(!paths.iter().any(lives));
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+
+fn a_program_is_run_with_all_that_it_starts() {
+    let folder = temp_folder("runwhole-exit");
+    let pid_file = format!("{folder}/pids");
+    let temp_file = format!("{folder}/pids.tmp");
+    let command = format!(
+        "/usr/bin/setsid /bin/sh -c '/bin/sleep 1000 > /dev/null 2>&1 & echo $$ $! > {temp_file}; /bin/mv {temp_file} {pid_file}; wait' & while [ ! -f {pid_file} ]; do /bin/sleep 0.02; done; echo up; exit 7"
+    );
+    let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
+    let ended = process::run_whole(&prog, &Limits { millis: 60000, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(7));
+    assert!(ended.output == b"up\n".to_vec());
+    let text = std::fs::read_to_string(pid_file.as_str()).unwrap();
+    let numbers: Vec<i32> = text.split_whitespace().map(|number| number.parse().unwrap()).collect();
+    assert!(numbers.len() == 2);
+    for number in &numbers {
+        assert!(linux::kill(*number, 0) == 3);
+    }
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+
+    let trial_limits = [150u64, 600, 2400, 9600, 38400];
+    let mut found = false;
+    for limit in trial_limits {
+        if found {
+            break;
+        }
+        let trial_folder = temp_folder(&format!("runwhole-timeup-{limit}"));
+        let trial_pid_file = format!("{trial_folder}/pids");
+        let trial_temp_file = format!("{trial_folder}/pids.tmp");
+        let trial_command = format!(
+            "/usr/bin/setsid /bin/sh -c '/bin/sleep 1000 > /dev/null 2>&1 & echo $$ $! > {trial_temp_file}; /bin/mv {trial_temp_file} {trial_pid_file}; wait' & while [ ! -f {trial_pid_file} ]; do /bin/sleep 0.02; done; exec /bin/sleep 1000"
+        );
+        let trial_prog = program(&["/bin/sh", "-c", trial_command.as_str()], &trial_folder, &[]);
+        let trial_ended = process::run_whole(
+            &trial_prog,
+            &Limits { millis: limit, bytes: 100 },
+            || true,
+        ).unwrap();
+        if std::fs::metadata(trial_pid_file.as_str()).is_err() {
+            std::fs::remove_dir_all(trial_folder.as_str()).unwrap();
+            continue;
+        }
+        found = true;
+        assert!(trial_ended.end == ProcessEnd::TimeUp);
+        let trial_text = std::fs::read_to_string(trial_pid_file.as_str()).unwrap();
+        let trial_numbers: Vec<i32> = trial_text.split_whitespace().map(|number| number.parse().unwrap()).collect();
+        assert!(trial_numbers.len() == 2);
+        for number in &trial_numbers {
+            assert!(linux::kill(*number, 0) == 3);
+        }
+        std::fs::remove_dir_all(trial_folder.as_str()).unwrap();
+    }
+    assert!(found);
+
+    let unwanted_folder = temp_folder("runwhole-unwanted");
+    let unwanted_pid_file = format!("{unwanted_folder}/pids");
+    let unwanted_temp_file = format!("{unwanted_folder}/pids.tmp");
+    let unwanted_command = format!(
+        "/usr/bin/setsid /bin/sh -c '/bin/sleep 1000 > /dev/null 2>&1 & echo $$ $! > {unwanted_temp_file}; /bin/mv {unwanted_temp_file} {unwanted_pid_file}; wait' & while [ ! -f {unwanted_pid_file} ]; do /bin/sleep 0.02; done; exec /bin/sleep 1000"
+    );
+    let unwanted_prog = program(&["/bin/sh", "-c", unwanted_command.as_str()], &unwanted_folder, &[]);
+    let ready = unwanted_pid_file.clone();
+    let unwanted_ended = process::run_whole(
+        &unwanted_prog,
+        &Limits { millis: 60000, bytes: 100 },
+        move || std::fs::metadata(ready.as_str()).is_err(),
+    ).unwrap();
+    assert!(unwanted_ended.end == ProcessEnd::Unwanted);
+    let unwanted_text = std::fs::read_to_string(unwanted_pid_file.as_str()).unwrap();
+    let unwanted_numbers: Vec<i32> = unwanted_text.split_whitespace().map(|number| number.parse().unwrap()).collect();
+    assert!(unwanted_numbers.len() == 2);
+    for number in &unwanted_numbers {
+        assert!(linux::kill(*number, 0) == 3);
+    }
+    std::fs::remove_dir_all(unwanted_folder.as_str()).unwrap();
+
+    let missing_folder = temp_folder("runwhole-missing");
+    let missing = format!("{missing_folder}/no-such-program");
+    let missing_prog = program(&[missing.as_str()], &missing_folder, &[]);
+    let run_error = process::run(
+        &missing_prog,
+        &Limits { millis: 60000, bytes: 100 },
+        || true,
+    ).err().unwrap();
+    let whole_error = process::run_whole(
+        &missing_prog,
+        &Limits { millis: 60000, bytes: 100 },
+        || true,
+    ).err().unwrap();
+    assert!(whole_error == run_error);
+    assert!(whole_error.contains(missing.as_str()));
+    std::fs::remove_dir_all(missing_folder.as_str()).unwrap();
+}
+
+fn what_ends_before_the_program_is_gone_from_proc() {
+    let folder = temp_folder("runwhole-gone");
+    let pid_file = format!("{folder}/child");
+    let command = format!(
+        "/bin/sh -c '/bin/sleep 0.1 > /dev/null 2>&1 & echo $! > {pid_file}' & while [ ! -s {pid_file} ]; do /bin/sleep 0.01; done; number=$(/bin/cat {pid_file}); while [ -e /proc/$number ]; do /bin/sleep 0.01; done; echo gone; exit 3"
+    );
+    let prog = program(&["/bin/sh", "-c", command.as_str()], &folder, &[]);
+    let ended = process::run_whole(&prog, &Limits { millis: 60000, bytes: 100 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(3));
+    assert!(ended.output == b"gone\n".to_vec());
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }

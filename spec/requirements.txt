@@ -304,6 +304,15 @@ title: A process can end all that it has started
 text: After `linux::adopt_orphans` a process that a program leaves running is a child of this one, also if it has a
   session of its own. `end_children` ends it, and what it has started itself. Without a child it does nothing.
 tests: t_process::what_a_program_leaves_behind_is_ended
+[REQ_PROCESS_WHOLE]
+title: A program is run with all that it has started
+text: `run_whole` runs a program and gives its end and its output as `run` does. When it returns, nothing that the
+  program has started goes on, also not a process with a session of its own, and not what that one has started itself.
+  This holds if the program has ended by itself, if its time was up, and if `is_wanted` said no. A process that the
+  program has left behind, and that ends while the program goes on, is gone from /proc while the program still runs,
+  and the program's own end is given nevertheless. If the program can't be started, the error is the same as that of
+  `run`.
+tests: t_process::a_program_is_run_with_all_that_it_starts, t_process::what_ends_before_the_program_is_gone_from_proc
 [REQ_PROCESS_PARENT]
 title: Whose child a process is
 text: `parent_in` finds the number of a process's parent in what /proc/NUMBER/stat says. The program's name stands before

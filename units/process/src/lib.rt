@@ -299,12 +299,29 @@ pub fn drain_pipe(descriptor: i32, buffer: &mut [u8], output: &mut Vec<u8>, is_c
 /// Runs a program to its end under `limits`, stopping when `is_wanted` says no, and gives how it ended and
 /// what it used.
 pub fn run<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
-    let (reader, writer) = match std::io::pipe() {
-        Ok(pair) => pair,
-        Err(error) => return Err(format!("pipe: {error}")),
-    };
-    let child = start(program, &writer)?;
+    let (child, reader, writer) = start_piped(program)?;
     run_started(child, reader, writer, limits, is_wanted)
+}
+
+/// Runs a program to its end as `run` does, and with it all that it starts: when this returns, nothing of that goes
+/// on, also not what has a session of its own. It makes this process the parent of its orphans for as long as this
+/// process lives, takes the ends of those that end before the program does, and at last ends every child that this
+/// process has. So it isn't for a process that has other children.
+pub fn run_whole<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
+    let _ = linux::adopt_orphans();
+    let (child, reader, writer) = start_piped(program)?;
+    let ended = run_started(child, reader, writer, limits, move || {
+        take_children_ends(child);
+        is_wanted()
+    });
+    end_children();
+    ended
+}
+
+fn start_piped(program: &Program) -> Result<(i32, PipeReader, PipeWriter), String> {
+    let (reader, writer) = report_pipe()?;
+    let child = start(program, &writer)?;
+    Ok((child, reader, writer))
 }
 
 /// Finishes a program that `start` already started, reading its output on `reader` and writing it on `writer`
@@ -776,6 +793,24 @@ pub fn end_children() {
 /// Ends the children that this process has now, and says how many it reached.
 fn end_each_child() -> usize {
     children().into_iter().filter(|child| linux::kill(*child, 9) == 0).map(linux::wait).count()
+}
+
+/// Takes the ends of this process's children except the running program, from every thread's children file.
+fn take_children_ends(program: i32) {
+    let _ = std::fs::read_dir("/proc/self/task").ok().map(|all| {
+        all.filter_map(|entry| entry.ok()).for_each(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let _ = std::fs::read(format!("/proc/self/task/{name}/children")).ok().map(|text| {
+                String::from_utf8_lossy(&text)
+                    .split_whitespace()
+                    .filter_map(|word| word.parse::<i32>().ok())
+                    .filter(|child| *child != program)
+                    .for_each(|child| {
+                        let _ = linux::look(child);
+                    });
+            });
+        });
+    });
 }
 
 /// The numbers of this process's children.
