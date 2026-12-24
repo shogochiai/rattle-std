@@ -2,6 +2,8 @@
 #![targets("x86_64-linux")]
 #![dialect(Rust)]
 
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+
 mod raw {
     unsafe extern "C" {
         #[link_name = "linux.fork"]
@@ -51,6 +53,10 @@ mod raw {
         #[link_name = "linux.poll"]
         pub safe fn poll(entries: &mut [u64; 2], count: u32, millis: i32) -> isize
             requires { count ≡ 2 };
+
+        #[link_name = "linux.pidfd_send_signal"]
+        pub safe fn pidfd_send_signal(descriptor: i32, signal: u32, address: *const u8, options: u32) -> isize
+            requires { (address.address ≡ 0) × (options ≡ 0) };
     }
 }
 
@@ -197,6 +203,26 @@ pub fn kill_group(leader: i32, signal: u32) -> i32 {
         return 22;
     }
     0i32.saturating_sub(raw::kill(0i32.saturating_sub(leader), signal) as i32)
+}
+
+/// Opens the process with this number, giving a descriptor of it or an error's number. The descriptor stays that
+/// process's when it has ended and its number is another's. A number below 2 is refused with 22.
+pub fn open_process(number: i32) -> Result<OwnedFd, i32> {
+    if number < 2 {
+        return Err(22);
+    }
+    let answer = std::os::linux::pidfd_open(number as u32, 0);
+    if answer < 0 {
+        Err(0i32.saturating_sub(answer as i32))
+    } else {
+        Ok(unsafe { OwnedFd::from_raw_fd(answer as i32) })
+    }
+}
+
+/// Sends a signal to the process that this descriptor is of, giving 0 or an error's number, which is 3 once the
+/// end of that process was taken.
+pub fn signal_process(process: BorrowedFd, signal: u32) -> i32 {
+    0i32.saturating_sub(raw::pidfd_send_signal(process.as_raw_fd(), signal, std::ptr::null::<u8>(), 0) as i32)
 }
 
 /// Asks that this process gets `signal` when the thread that started it ends, giving 0 or an error's number.

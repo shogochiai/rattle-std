@@ -37,6 +37,11 @@ text: `kill` sends a signal to a child and `kill_group` to a leader's group, eac
   taken with `look`. For `kill` and `kill_group` such a number would mean the own group, every process or init,
   and for `wait` and `look` any child.
 tests: t_linux::a_signal_kills_a_child, t_linux::a_group_dies_together, t_linux::the_dangerous_numbers_are_refused
+
+[REQ_LINUX_ONE_PROCESS]
+title: A signal to exactly one process
+text: `open_process` gives a descriptor of the process with a number, and `signal_process` sends a signal through it, giving 0. A child that is sent 9 in this way ends by it. Once its end was taken, `signal_process` gives 3 for the same descriptor. A number below 2, such as -1, 0 or 1, is refused with 22, and the number of a child whose end was taken with 3.
+tests: t_linux::a_signal_reaches_one_process
 [REQ_LINUX_PARENT_ENDS]
 title: A child when its thread ends
 text: `die_with_parent(9)` gives 0 in a child started by a thread. The child writes a byte into a pipe and runs
@@ -304,6 +309,16 @@ title: A process can end all that it has started
 text: After `linux::adopt_orphans` a process that a program leaves running is a child of this one, also if it has a
   session of its own. `end_children` ends it, and what it has started itself. Without a child it does nothing.
 tests: t_process::what_a_program_leaves_behind_is_ended
+
+[REQ_PROCESS_MARKED]
+title: What has a mark in its environment can be ended
+text: `end_marked` ends every process that has the given NAME=VALUE in its environment, also one with a session of its own whose parent has ended. A process with another value goes on, also if the given one is the beginning of that, and so does one whose name only ends like the given one. The calling process goes on, too, though it has the same NAME=VALUE. If Linux has no room for now to open or read something, it looks again until it has.
+tests: t_process::what_has_a_mark_is_ended, t_process::marked_program_mode, t_process::marks_are_looked_for_until_there_is_room
+
+[REQ_PROCESS_TAKE_ENDS]
+title: The ends of children that nobody waits for
+text: `take_ends` takes the ends of the calling process's children that have ended, so they are gone from /proc. It leaves the child with the given number alone: `linux::wait` still gives its end. A child that hasn't ended goes on, and its end can be taken later.
+tests: t_process::ends_are_taken_but_for_one
 [REQ_PROCESS_WHOLE]
 title: A program is run with all that it has started
 text: `run_whole` runs a program and gives its end and its output as `run` does. When it returns, nothing that the

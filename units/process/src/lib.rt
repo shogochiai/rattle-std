@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{PipeReader, PipeWriter, Read};
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::Instant;
 
@@ -311,7 +311,7 @@ pub fn run_whole<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted:
     let _ = linux::adopt_orphans();
     let (child, reader, writer) = start_piped(program)?;
     let ended = run_started(child, reader, writer, limits, move || {
-        take_children_ends(child);
+        take_ends(child);
         is_wanted()
     });
     end_children();
@@ -359,13 +359,14 @@ pub fn run_started<F: Fn() -> bool>(
 /// The descriptor that says when this child has ended. If Linux gives none, nobody could wait for the child with a limit,
 /// so its group is ended.
 fn watched(child: i32) -> Result<OwnedFd, String> {
-    let answer = std::os::linux::pidfd_open(child as u32, 0);
-    if answer < 0 {
-        let _ = linux::kill_group(child, 9);
-        let _ = linux::wait(child);
-        return Err(format!("pidfd_open: {}", failure_of(answer)));
+    match linux::open_process(child) {
+        Ok(process) => Ok(process),
+        Err(error) => {
+            let _ = linux::kill_group(child, 9);
+            let _ = linux::wait(child);
+            Err(format!("pidfd_open: {error}"))
+        }
     }
-    Ok(unsafe { OwnedFd::from_raw_fd(answer as i32) })
 }
 
 /// The names of this process that are UTF-8, each as NAME=VALUE.
@@ -795,8 +796,11 @@ fn end_each_child() -> usize {
     children().into_iter().filter(|child| linux::kill(*child, 9) == 0).map(linux::wait).count()
 }
 
-/// Takes the ends of this process's children except the running program, from every thread's children file.
-fn take_children_ends(program: i32) {
+/// Takes the ends of those of this process's children that have ended, but not that of the child with this number,
+/// whose end somebody else waits for. A program that isn't the only parent of its children needs this now and then:
+/// what has lost its parent becomes the child of the first process of a container, for example, and stays in /proc
+/// after its end until that is taken.
+pub fn take_ends(but: i32) {
     let _ = std::fs::read_dir("/proc/self/task").ok().map(|all| {
         all.filter_map(|entry| entry.ok()).for_each(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -804,13 +808,84 @@ fn take_children_ends(program: i32) {
                 String::from_utf8_lossy(&text)
                     .split_whitespace()
                     .filter_map(|word| word.parse::<i32>().ok())
-                    .filter(|child| *child != program)
+                    .filter(|child| *child != but)
                     .for_each(|child| {
                         let _ = linux::look(child);
                     });
             });
         });
     });
+}
+
+/// Whether an error's number means that Linux has no room for now to open or read something.
+pub fn no_room(error: i32) -> bool {
+    match error {
+        12 | 23 | 24 => true,
+        _ => false,
+    }
+}
+
+/// The positive error's number of an error of Linux.
+fn error_number(error: std::io::Error) -> i32 {
+    error.raw_os_error().unwrap_or(0)
+}
+
+/// Ends the process with this number if its environment has exactly `name`, and says whether it had it.
+fn end_if_marked(number: i32, name: &str) -> Result<bool, i32> {
+    let process = linux::open_process(number)?;
+    let contents = std::fs::read(format!("/proc/{number}/environ")).map_err(error_number)?;
+    let marked = contents.split(|byte| *byte == 0).any(|entry| entry == name.as_bytes());
+    if marked {
+        let _ = linux::signal_process(process.as_fd(), 9);
+    }
+    Ok(marked)
+}
+
+/// Whether this number is another process with the mark, or whether Linux had no room to look at it.
+fn look_at_number(number: i32, own: i32, name: &str) -> bool {
+    if number == own {
+        return false;
+    }
+    match end_if_marked(number, name) {
+        Ok(marked) => marked,
+        Err(error) => no_room(error),
+    }
+}
+
+/// One look through /proc for a process whose environment has exactly `name`. It ends what it finds and says
+/// whether it found anything, or whether Linux had no room to look at something.
+fn look_marked(name: &str, own: i32) -> bool {
+    let mut found = false;
+    match std::fs::read_dir("/proc") {
+        Ok(all) => {
+            all.filter_map(|entry| entry.ok())
+                .filter_map(|entry| entry.file_name().to_string_lossy().parse::<i32>().ok())
+                .for_each(|number| {
+                    found = found | look_at_number(number, own, name);
+                });
+        }
+        Err(error) => {
+            found = found | no_room(error_number(error));
+        }
+    }
+    found
+}
+
+/// Ends every process that has this NAME=VALUE in its environment with the signal 9, whoever has started it, and
+/// comes back when it has looked twice in a row and found none. Twice, since nobody can read a process's
+/// environment for a moment while it becomes another program. This process itself is left out, and so is one
+/// whose environment it may not read.
+pub fn end_marked(name: &str) {
+    let own = std::os::linux::getpid() as i32;
+    let mut last_empty = !look_marked(name, own);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let found = look_marked(name, own);
+        if !found && last_empty {
+            break;
+        }
+        last_empty = !found;
+    }
 }
 
 /// The numbers of this process's children.

@@ -11,6 +11,7 @@ use process::{End as ProcessEnd, Ended as ProcessEnded, Limits, Program};
 
 fn main() {
     whole_program_mode();
+    marked_program_mode();
     own_names_are_the_utf8_ones();
     program_path_decisions();
     the_folder_is_where_the_program_works();
@@ -61,6 +62,9 @@ fn main() {
     a_program_is_run_with_all_that_it_starts();
     what_ends_before_the_program_is_gone_from_proc();
     a_new_process_runs_a_program_with_all_that_it_starts();
+    what_has_a_mark_is_ended();
+    marks_are_looked_for_until_there_is_room();
+    ends_are_taken_but_for_one();
 }
 
 fn program(words: &[&str], folder: &str, names: &[&str]) -> Program {
@@ -2351,5 +2355,290 @@ fn a_new_process_runs_a_program_with_all_that_it_starts() {
     let ended = result.unwrap();
     assert!(ended.end == ProcessEnd::Exited(0));
     assert!(ended.output == b"all is gone\n".to_vec());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn marked_program_mode() {
+    let words: Vec<String> = std::env::args().collect();
+    if words.len() >= 3 && words.get(1).map(|word| word.as_str()) == Some("mark") {
+        let mark = words.get(2).unwrap();
+        process::end_marked(mark.as_str());
+        assert!(linux::kill(std::process::id() as i32, 0) == 0);
+        println!("marked ended");
+        std::process::exit(0);
+    }
+}
+
+fn what_has_a_mark_is_ended() {
+    let folder = temp_folder("marked");
+    let mark_name = "RATTLE_TEST_MARK";
+    let mark_value = format!("{}-what_has_a_mark_is_ended", std::process::id());
+    let mark = format!("{mark_name}={mark_value}");
+    let session_file = format!("{folder}/session");
+    let command = format!(
+        "setsid /bin/sh -c 'echo $$ > {session_file}; exec /bin/sleep 1000' > /dev/null 2>&1 & while [ ! -s {session_file} ]; do /bin/sleep 0.01; done; exit 0"
+    );
+    assert!(linux::adopt_orphans() == 0);
+    let (shell_reader, shell_writer) = std::io::pipe().unwrap();
+    let shell_prog = program(
+        &["/bin/sh", "-c", command.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin", mark.as_str()],
+    );
+    let shell_child = process::start(&shell_prog, &shell_writer).unwrap();
+    drop(shell_writer);
+    assert!(linux::wait(shell_child).unwrap().end == End::Exited(0));
+    let session_text = std::fs::read_to_string(session_file.as_str()).unwrap();
+    let session = session_text.trim().parse::<i32>().unwrap();
+    assert!(session > 1);
+    let session_path = format!("/proc/{session}");
+    let shell_path = format!("/proc/{shell_child}");
+    assert!(std::fs::metadata(session_path.as_str()).is_ok());
+    assert!(std::fs::metadata(shell_path.as_str()).is_err());
+
+    let value_more = format!("{mark}more");
+    let (more_reader, more_writer) = std::io::pipe().unwrap();
+    let more_prog = program(
+        &["/bin/sleep", "1000"],
+        &folder,
+        &["PATH=/bin:/usr/bin", value_more.as_str()],
+    );
+    let more_child = process::start(&more_prog, &more_writer).unwrap();
+    drop(more_writer);
+    drop(more_reader);
+
+    let name_more = format!("X{mark}");
+    let (name_reader, name_writer) = std::io::pipe().unwrap();
+    let name_prog = program(
+        &["/bin/sleep", "1000"],
+        &folder,
+        &["PATH=/bin:/usr/bin", name_more.as_str()],
+    );
+    let name_child = process::start(&name_prog, &name_writer).unwrap();
+    drop(name_writer);
+    drop(name_reader);
+
+    let other_mark = format!("{mark_name}=other-{}-what_has_a_mark_is_ended", std::process::id());
+    let (other_reader, other_writer) = std::io::pipe().unwrap();
+    let other_prog = program(
+        &["/bin/sleep", "1000"],
+        &folder,
+        &["PATH=/bin:/usr/bin", other_mark.as_str()],
+    );
+    let other_child = process::start(&other_prog, &other_writer).unwrap();
+    drop(other_writer);
+    drop(other_reader);
+
+    let (extra_reader, extra_writer) = std::io::pipe().unwrap();
+    let extra_prog = program(
+        &["/bin/sleep", "1000"],
+        &folder,
+        &["PATH=/bin:/usr/bin", mark.as_str()],
+    );
+    let extra_child = process::start(&extra_prog, &extra_writer).unwrap();
+    drop(extra_writer);
+    drop(extra_reader);
+    assert!(linux::look(extra_child).unwrap().is_none());
+
+    let survivors = [more_child, name_child, other_child];
+    for child in survivors {
+        assert!(linux::look(child).unwrap().is_none());
+    }
+
+    let mode_prog = program(
+        &["/proc/self/exe", "mark", mark.as_str()],
+        &folder,
+        &["PATH=/bin:/usr/bin", mark.as_str()],
+    );
+    let ended = process::run(&mode_prog, &Limits { millis: 60000, bytes: 1000 }, || true).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.output == b"marked ended\n".to_vec());
+
+    let mut waited_extra = 0usize;
+    let mut extra_end = linux::look(extra_child).unwrap();
+    while extra_end.is_none() && waited_extra < 6000 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited_extra = waited_extra.saturating_add(1);
+        extra_end = linux::look(extra_child).unwrap();
+    }
+    assert!(extra_end.is_some());
+    assert!(extra_end.unwrap().end == End::Killed(9));
+
+    let mut waited = 0usize;
+    let mut session_end = linux::look(session).unwrap();
+    while session_end.is_none() && waited < 6000 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited = waited.saturating_add(1);
+        session_end = linux::look(session).unwrap();
+    }
+    assert!(session_end.is_some());
+    assert!(session_end.unwrap().end == End::Killed(9));
+    assert!(std::fs::metadata(session_path.as_str()).is_err());
+    assert!(std::fs::metadata(shell_path.as_str()).is_err());
+
+    for child in survivors {
+        assert!(linux::look(child).unwrap().is_none());
+        assert!(linux::kill(child, 9) == 0);
+        assert!(linux::wait(child).unwrap().end == End::Killed(9));
+    }
+    drop(shell_reader);
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn marked_room_trial(folder: &str, mark: &str, free: usize) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let marked_prog = program(
+        &["/bin/sleep", "1000"],
+        folder,
+        &["PATH=/bin:/usr/bin", mark],
+    );
+    let marked = process::start(&marked_prog, &writer).unwrap();
+    drop(writer);
+    drop(reader);
+
+    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let begun = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread_ready = ready.clone();
+    let thread_begun = begun.clone();
+    let thread = std::thread::spawn(move || {
+        let mut files = exhaust_descriptors();
+        for _ in 0..free {
+            drop(files.pop().unwrap());
+        }
+        thread_ready.store(true, std::sync::atomic::Ordering::Relaxed);
+        while !thread_begun.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(files);
+    });
+    while !ready.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    begun.store(true, std::sync::atomic::Ordering::Relaxed);
+    process::end_marked(mark);
+    thread.join().unwrap();
+
+    let mut waited = 0usize;
+    let mut marked_end = linux::look(marked).unwrap();
+    while marked_end.is_none() && waited < 6000 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited = waited.saturating_add(1);
+        marked_end = linux::look(marked).unwrap();
+    }
+    assert!(marked_end.is_some());
+    assert!(marked_end.unwrap().end == End::Killed(9));
+}
+
+fn marks_are_looked_for_until_there_is_room() {
+    assert!(process::no_room(12));
+    assert!(process::no_room(23));
+    assert!(process::no_room(24));
+    assert!(!process::no_room(2));
+    assert!(!process::no_room(13));
+
+    let folder = temp_folder("markedroom");
+    let bystander_mark = format!(
+        "RATTLE_TEST_MARK={}-marks_are_looked_for_until_there_is_room-bystander",
+        std::process::id()
+    );
+    let absent_mark = format!(
+        "RATTLE_TEST_MARK={}-marks_are_looked_for_until_there_is_room-absent",
+        std::process::id()
+    );
+    let (bystander_reader, bystander_writer) = std::io::pipe().unwrap();
+    let bystander_prog = program(
+        &["/bin/sleep", "1000"],
+        &folder,
+        &["PATH=/bin:/usr/bin", bystander_mark.as_str()],
+    );
+    let bystander = process::start(&bystander_prog, &bystander_writer).unwrap();
+    drop(bystander_writer);
+    drop(bystander_reader);
+    process::end_marked(absent_mark.as_str());
+    assert!(linux::look(bystander).unwrap().is_none());
+    assert!(linux::kill(bystander, 9) == 0);
+    assert!(linux::wait(bystander).unwrap().end == End::Killed(9));
+
+    let direct_mark = format!(
+        "RATTLE_TEST_MARK={}-marks_are_looked_for_until_there_is_room-direct",
+        std::process::id()
+    );
+    let (direct_reader, direct_writer) = std::io::pipe().unwrap();
+    let direct_prog = program(
+        &["/bin/sleep", "1000"],
+        &folder,
+        &["PATH=/bin:/usr/bin", direct_mark.as_str()],
+    );
+    let direct = process::start(&direct_prog, &direct_writer).unwrap();
+    drop(direct_writer);
+    drop(direct_reader);
+    process::end_marked(direct_mark.as_str());
+    assert!(linux::wait(direct).unwrap().end == End::Killed(9));
+
+    for free in 0..3 {
+        let mark = format!(
+            "RATTLE_TEST_MARK={}-marks_are_looked_for_until_there_is_room-{free}",
+            std::process::id()
+        );
+        marked_room_trial(&folder, mark.as_str(), free);
+    }
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn ends_are_taken_but_for_one() {
+    let folder = temp_folder("takeends");
+    let (a_reader, a_writer) = std::io::pipe().unwrap();
+    let a_prog = program(&["/bin/sh", "-c", "exit 3"], &folder, &["PATH=/bin:/usr/bin"]);
+    let a_child = process::start(&a_prog, &a_writer).unwrap();
+    drop(a_writer);
+    drop(a_reader);
+
+    let (b_reader, b_writer) = std::io::pipe().unwrap();
+    let b_prog = program(&["/bin/sh", "-c", "exit 4"], &folder, &["PATH=/bin:/usr/bin"]);
+    let b_child = process::start(&b_prog, &b_writer).unwrap();
+    drop(b_writer);
+    drop(b_reader);
+
+    let (c_reader, c_writer) = std::io::pipe().unwrap();
+    let c_prog = program(&["/bin/sleep", "1000"], &folder, &["PATH=/bin:/usr/bin"]);
+    let c_child = process::start(&c_prog, &c_writer).unwrap();
+    drop(c_writer);
+    drop(c_reader);
+
+    let a_path = format!("/proc/{a_child}");
+    let b_path = format!("/proc/{b_child}");
+    let c_path = format!("/proc/{c_child}");
+    let mut waited = 0usize;
+    let mut both_zombies = false;
+    while !both_zombies && waited < 6000 {
+        let a_done = std::fs::read_to_string(format!("{a_path}/stat"))
+            .map(|stat| stat.contains(") Z "))
+            .unwrap_or(false);
+        let b_done = std::fs::read_to_string(format!("{b_path}/stat"))
+            .map(|stat| stat.contains(") Z "))
+            .unwrap_or(false);
+        both_zombies = a_done && b_done;
+        if !both_zombies {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            waited = waited.saturating_add(1);
+        }
+    }
+    assert!(both_zombies);
+    assert!(std::fs::metadata(a_path.as_str()).is_ok());
+    assert!(std::fs::metadata(b_path.as_str()).is_ok());
+
+    process::take_ends(a_child);
+    assert!(std::fs::metadata(b_path.as_str()).is_err());
+    assert!(std::fs::metadata(a_path.as_str()).is_ok());
+    assert!(linux::wait(b_child).err() == Some(10));
+    assert!(linux::wait(a_child).unwrap().end == End::Exited(3));
+    assert!(std::fs::metadata(a_path.as_str()).is_err());
+
+    assert!(std::fs::metadata(c_path.as_str()).is_ok());
+    assert!(linux::look(c_child).unwrap().is_none());
+    assert!(linux::kill(c_child, 9) == 0);
+    assert!(linux::wait(c_child).unwrap().end == End::Killed(9));
+    assert!(std::fs::metadata(c_path.as_str()).is_err());
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
