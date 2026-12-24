@@ -17,5 +17,3 @@ only this one has:
   not by a short time: the program that should be dead waits for a file, the test makes that file once the program
   should be dead, waits 400 ms, and finds that nothing was written. A lower bound of a time is fine, an upper one is not.
 - Every public function has a comment that says what it gives.
-- `LUCI_TOOLS=/opt/luci/tool/4dbc5063f0b1 python3 /opt/luci/hand/native/step4.py --root FOLDER --missed` compiles,
-  proves and runs all units, and names the paths that no test takes. Measure with it.
