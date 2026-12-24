@@ -1,4 +1,4 @@
-# exact PATH :: REASON, or prefix PATH :: REASON. Only for a path that no input takes. See docs/rules.md.
+# exact PATH :: REASON, or prefix PATH :: REASON. A path stands here only if no input at all takes it, if the machine would have to fail in a way that no test can bring about, if it is the process itself, which ends or never returns, or if the recorder can't see it. The reason says which, and why.
 exact process::start entry [0:0,1:0,2:1] return :: fork fails only when Linux has no room for one more process, which no input brings about.
 exact process::start_in_terminal entry [0:0,1:0,2:1] return :: fork fails only when Linux has no room for one more process, which no input brings about.
 exact process::add_paths entry [0:0,1:0,2:1] return :: fstat on a descriptor just opened with O_PATH cannot fail, which no input brings about.

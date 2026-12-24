@@ -9,9 +9,9 @@ only this one has:
   library's contract for it asks for a proof by hand. Nobody proves such a declaration, so it has to be true of every
   call that its `requires` lets through, on any thread, and it says no more than that. Bytes that Linux only
   reads are a raw pointer or a `&`, since a bad address is an error and does no harm. What Linux writes is a `&mut`.
-  There is no other `unsafe`, but for a call of the library's own functions that take over or replace a descriptor.
+  In `units/` there is no other `unsafe`, but for a call of the library's own functions that take over or replace a descriptor. The tests have some more, such as `close` of a descriptor.
 - A path that needs an error of Linux may be excluded if a test can't bring that error about. The reason says which.
-- A test may start `/bin/sh` and what POSIX has beside it. It waits for every process that it starts.
+- A test may start `/bin/sh`, what POSIX has beside it, and `setsid`. `a_setsid_child_goes_on` in tests/t_process/src/main.rt starts it. It waits for every process that it starts.
 - A test never fails because the box is busy. What has to come is waited for up to 60 seconds, in small steps, and a
   limit that isn't the test's subject is 60 seconds. That something does NOT come is shown by an order of things and
   not by a short time: the program that should be dead waits for a file, the test makes that file once the program
