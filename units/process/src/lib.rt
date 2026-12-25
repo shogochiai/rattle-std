@@ -308,9 +308,35 @@ pub fn run<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) ->
 /// process lives, takes the ends of those that end before the program does, and at last ends every child that this
 /// process has. So it isn't for a process that has other children.
 pub fn run_whole<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
-    let _ = linux::adopt_orphans();
+    run_whole_after(linux::adopt_orphans(), program, limits, is_wanted)
+}
+
+fn run_mark() -> String {
+    let thread = std::os::linux::gettid();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or(std::time::Duration::ZERO)
+        .as_nanos();
+    format!("RATTLE_RUN_WHOLE={thread}-{nanos}")
+}
+
+fn program_with_mark(program: &Program, mark: &str) -> Program {
+    let mut names = program.names.clone();
+    names.push(mark.to_string());
+    Program {
+        words: program.words.clone(),
+        folder: program.folder.clone(),
+        names,
+        fence: match &program.fence {
+            Some(fence) => Some(Fence { reads: fence.reads.clone(), changes: fence.changes.clone() }),
+            None => None,
+        },
+    }
+}
+
+fn start_and_finish<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
     let (child, reader, writer) = start_piped(program)?;
-    let ended = finish(child, reader, writer, limits, move || {
+    finish(child, reader, writer, limits, move || {
         take_ends(child);
         is_wanted()
     }, |child| {
@@ -324,9 +350,31 @@ pub fn run_whole<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted:
         .flatten()
         .next()
         .unwrap_or(Err(10))
-    });
+    })
+}
+
+fn run_whole_unmarked<F: Fn() -> bool>(program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
+    let result = start_and_finish(program, limits, is_wanted);
     end_children();
-    ended
+    result
+}
+
+fn run_whole_marked<F: Fn() -> bool>(mark: String, program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
+    let marked = program_with_mark(program, mark.as_str());
+    let result = start_and_finish(&marked, limits, is_wanted);
+    end_marked(mark.as_str());
+    result
+}
+
+/// Runs a program as `run_whole` does with `answer` from `linux::adopt_orphans`. With 0 it ends all this process's
+/// children; with any other answer it marks the program with one name of its own, runs it as `run_whole` does, and
+/// ends every process that has that name and value, also when the run gives an error.
+pub fn run_whole_after<F: Fn() -> bool>(answer: i32, program: &Program, limits: &Limits, is_wanted: F) -> Result<Ended, String> {
+    if answer == 0 {
+        run_whole_unmarked(program, limits, is_wanted)
+    } else {
+        run_whole_marked(run_mark(), program, limits, is_wanted)
+    }
 }
 
 fn start_piped(program: &Program) -> Result<(i32, PipeReader, PipeWriter), String> {

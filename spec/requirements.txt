@@ -338,6 +338,10 @@ text: `run_whole` runs a program and gives its end and its output as `run` does.
 tests: t_process::a_program_is_run_with_all_that_it_starts, t_process::what_ends_before_the_program_is_gone_from_proc,
   t_process::a_new_process_runs_a_program_with_all_that_it_starts, t_process::whole_program_mode,
   t_process::run_whole_says_that_its_end_was_taken
+[REQ_PROCESS_ELSEWHERE]
+title: What a run leaves is ended also where it doesn't become a child of this process
+text: `run_whole_after` does what `run_whole` does once it has the answer of `linux::adopt_orphans`, which it is given as a number. With 0 the program has the names that it is given and no other. Any other number says that orphans go to somebody else, as below a translator of programs. Then the program has one name more, `RATTLE_RUN_WHOLE`, with another value at each run, and it still has its own names, folder and fence. When `run_whole_after` returns, nothing that has this name with this value goes on, also not a process with a session of its own, and not what that one has started itself. This holds also if the run gives an error.
+tests: t_process::what_a_run_leaves_elsewhere_is_ended, t_process::elsewhere_mode
 [REQ_PROCESS_PARENT]
 title: Whose child a process is
 text: `parent_in` finds the number of a process's parent in what /proc/NUMBER/stat says. The program's name stands before

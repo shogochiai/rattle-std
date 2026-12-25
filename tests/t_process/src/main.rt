@@ -11,6 +11,7 @@ use process::{End as ProcessEnd, Ended as ProcessEnded, Limits, Program};
 
 fn main() {
     whole_program_mode();
+    elsewhere_mode();
     marked_program_mode();
     signals_program_mode();
     own_names_are_the_utf8_ones();
@@ -63,6 +64,7 @@ fn main() {
     a_program_is_run_with_all_that_it_starts();
     what_ends_before_the_program_is_gone_from_proc();
     a_new_process_runs_a_program_with_all_that_it_starts();
+    what_a_run_leaves_elsewhere_is_ended();
     what_has_a_mark_is_ended();
     marks_are_looked_for_until_there_is_room();
     one_look_says_what_it_has_found();
@@ -2210,6 +2212,79 @@ fn whole_program_mode() {
     }
 }
 
+fn elsewhere_mode() {
+    let words: Vec<String> = std::env::args().collect();
+    if words.len() >= 3 && words.get(1).map(|word| word.as_str()) == Some("elsewhere") {
+        let folder = words.get(2).unwrap();
+        let (pid_file, command) = whole_shell(folder);
+        let first_prog = program(&["/bin/sh", "-c", command.as_str()], folder, &[]);
+        let first = process::run_whole_after(
+            22,
+            &first_prog,
+            &Limits { millis: 60000, bytes: 100 },
+            || true,
+        ).unwrap();
+        assert!(first.end == ProcessEnd::Exited(7));
+        assert!(first.output == b"up\n".to_vec());
+        let first_text = std::fs::read_to_string(pid_file.as_str()).unwrap();
+        let first_numbers: Vec<i32> = first_text
+            .split_whitespace()
+            .map(|number| number.parse().unwrap())
+            .collect();
+        assert!(first_numbers.len() == 2);
+        for number in &first_numbers {
+            let mut waited = 0usize;
+            let mut gone = linux::kill(*number, 0) == 3;
+            while !gone && waited < 6000 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                waited = waited.saturating_add(1);
+                gone = linux::kill(*number, 0) == 3;
+            }
+            assert!(gone);
+        }
+
+        std::fs::remove_file(pid_file.as_str()).unwrap();
+        let temp_file = format!("{folder}/pids.tmp");
+        let second_command = format!(
+            "/usr/bin/setsid /bin/sh -c '/bin/sleep 1000 > /dev/null 2>&1 & echo $$ $! > {temp_file}; /bin/mv {temp_file} {pid_file}; wait' & while [ ! -f {pid_file} ]; do /bin/sleep 0.02; done; exec /bin/sleep 1000"
+        );
+        let second_prog = program(&["/bin/sh", "-c", second_command.as_str()], folder, &[]);
+        let wanted_file = pid_file.clone();
+        let second = process::run_whole_after(
+            22,
+            &second_prog,
+            &Limits { millis: 60000, bytes: 100 },
+            move || {
+                if std::fs::metadata(wanted_file.as_str()).is_ok() {
+                    process::end_children();
+                    false
+                } else {
+                    true
+                }
+            },
+        );
+        assert!(second.err() == Some("wait: 10".to_string()));
+        let second_text = std::fs::read_to_string(pid_file.as_str()).unwrap();
+        let second_numbers: Vec<i32> = second_text
+            .split_whitespace()
+            .map(|number| number.parse().unwrap())
+            .collect();
+        assert!(second_numbers.len() == 2);
+        for number in &second_numbers {
+            let mut waited = 0usize;
+            let mut gone = linux::kill(*number, 0) == 3;
+            while !gone && waited < 6000 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                waited = waited.saturating_add(1);
+                gone = linux::kill(*number, 0) == 3;
+            }
+            assert!(gone);
+        }
+        println!("all is gone");
+        std::process::exit(0);
+    }
+}
+
 fn whole_shell(folder: &str) -> (String, String) {
     let pid_file = format!("{folder}/pids");
     let temp_file = format!("{folder}/pids.tmp");
@@ -2365,6 +2440,80 @@ fn a_new_process_runs_a_program_with_all_that_it_starts() {
     assert!(ended.end == ProcessEnd::Exited(0));
     assert!(ended.output == b"all is gone\n".to_vec());
     std::fs::remove_dir_all(folder.as_str()).unwrap();
+}
+
+fn what_a_run_leaves_elsewhere_is_ended() {
+    let folder = temp_folder("elsewhere");
+    let prog = program(
+        &["/proc/self/exe", "elsewhere", folder.as_str()],
+        folder.as_str(),
+        &["PATH=/usr/bin:/bin"],
+    );
+    let ended = process::run_whole(
+        &prog,
+        &Limits { millis: 90000, bytes: 1000 },
+        || true,
+    ).unwrap();
+    assert!(ended.end == ProcessEnd::Exited(0));
+    assert!(ended.output == b"all is gone\n".to_vec());
+    std::fs::remove_dir_all(folder.as_str()).unwrap();
+
+    let names_folder = temp_folder("elsewhere-names");
+    let env_prog = program(&["/usr/bin/env"], &names_folder, &["A=one", "B=two"]);
+    let zero = process::run_whole_after(
+        0,
+        &env_prog,
+        &Limits { millis: 60000, bytes: 1000 },
+        || true,
+    ).unwrap();
+    assert!(zero.end == ProcessEnd::Exited(0));
+    assert!(zero.output == b"A=one\nB=two\n".to_vec());
+
+    let first = process::run_whole_after(
+        22,
+        &env_prog,
+        &Limits { millis: 60000, bytes: 1000 },
+        || true,
+    ).unwrap();
+    assert!(first.end == ProcessEnd::Exited(0));
+    let first_text = String::from_utf8(first.output).unwrap();
+    assert!(first_text.starts_with("A=one\nB=two\nRATTLE_RUN_WHOLE="));
+    assert!(first_text.lines().count() == 3);
+
+    let second = process::run_whole_after(
+        22,
+        &env_prog,
+        &Limits { millis: 60000, bytes: 1000 },
+        || true,
+    ).unwrap();
+    assert!(second.end == ProcessEnd::Exited(0));
+    let second_text = String::from_utf8(second.output).unwrap();
+    assert!(second_text.starts_with("A=one\nB=two\nRATTLE_RUN_WHOLE="));
+    assert!(second_text.lines().count() == 3);
+    assert!(first_text != second_text);
+    std::fs::remove_dir_all(names_folder.as_str()).unwrap();
+
+    let fence_folder = temp_folder("elsewhere-fence");
+    let own = format!("{fence_folder}/own");
+    let secret = format!("{fence_folder}/secret");
+    write_file(own.as_str(), "own\n", 0o644);
+    write_file(secret.as_str(), "secret\n", 0o644);
+    let cat_prog = fenced_program(
+        &["/bin/cat", "own", "secret"],
+        &fence_folder,
+        &["PATH=/bin:/usr/bin"],
+        &[own.as_str()],
+        &[],
+    );
+    let cat = process::run_whole_after(
+        22,
+        &cat_prog,
+        &Limits { millis: 60000, bytes: 1000 },
+        || true,
+    ).unwrap();
+    assert!(cat.end == ProcessEnd::Exited(1));
+    assert!(cat.output.starts_with(b"own\n"));
+    std::fs::remove_dir_all(fence_folder.as_str()).unwrap();
 }
 
 fn marked_program_mode() {
@@ -2803,6 +2952,19 @@ fn every_child_is_hit_and_none_waited_for() {
         other_end = linux::look(other).unwrap();
     }
     assert!(other_end.unwrap().end == End::Killed(9));
+
+    let (final_reader, final_writer) = std::io::pipe().unwrap();
+    let final_prog = program(&["/bin/sh", "-c", "exit 7"], &folder, &["PATH=/bin:/usr/bin"]);
+    let final_child = process::start(&final_prog, &final_writer).unwrap();
+    drop(final_writer);
+    drop(final_reader);
+    let final_end = linux::open_process(final_child).unwrap();
+    let (ended, _) = linux::ready(final_end.as_raw_fd(), -1, 60_000);
+    assert!(ended);
+    drop(final_end);
+    assert!(process::hit_children(0));
+    assert!(linux::look(final_child).err() == Some(10));
+    assert!(!process::hit_children(0));
     std::fs::remove_dir_all(folder.as_str()).unwrap();
 }
 
